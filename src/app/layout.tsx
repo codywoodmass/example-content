@@ -53,7 +53,13 @@ export const metadata: Metadata = {
   ],
   authors: [{ name: "Example Content" }],
   alternates: { canonical: "/" },
-  icons: { icon: "/icon.png" },
+  icons: { icon: "/icon.png", apple: "/icons/icon-512.png" },
+  manifest: "/manifest.webmanifest",
+  appleWebApp: {
+    capable: true,
+    title: "EC Studio",
+    statusBarStyle: "black-translucent",
+  },
   openGraph: {
     type: "website",
     locale: "en_NZ",
