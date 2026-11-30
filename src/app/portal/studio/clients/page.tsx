@@ -52,6 +52,11 @@ export default function ClientsPage() {
   const [teamInviteName, setTeamInviteName] = useState('')
   const [teamInviteEmail, setTeamInviteEmail] = useState('')
   const [sendingTeamInvite, setSendingTeamInvite] = useState(false)
+  // null while unchecked/checking — the "Send signup invite" button stays
+  // hidden until this resolves to false, rather than flashing on then off,
+  // since clients1.status alone can't tell a signed-up client apart from a
+  // hand-added row (see emailHasAccount).
+  const [selectedClientHasAccount, setSelectedClientHasAccount] = useState<boolean | null>(null)
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data: { session } }) => setStudioEmail(session?.user?.email || null))
@@ -87,6 +92,7 @@ export default function ClientsPage() {
     setClientBriefs([])
     setClientTeamMembers([])
     setClientTeamInvites([])
+    setSelectedClientHasAccount(null)
     const [{ data: bookings }, { data: projects }, { data: briefs }, { data: members }, { data: invites }] = await Promise.all([
       supabase.from('bookings1').select('*').eq('client_email', client.email).order('created_at', { ascending: false }),
       supabase.from('projects1').select('*').eq('email', client.email).order('created_at', { ascending: false }),
@@ -104,6 +110,10 @@ export default function ClientsPage() {
     setClientTeamMembers(members || [])
     setClientTeamInvites(invites || [])
     setTeamInviteName('')
+    fetch('/api/check-client-account', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: client.email }),
+    }).then(res => res.json()).then(data => { if (requestId === loadRequestId.current) setSelectedClientHasAccount(!!data.hasAccount) })
+      .catch(() => { if (requestId === loadRequestId.current) setSelectedClientHasAccount(null) })
     setTeamInviteEmail('')
   }
 
@@ -382,7 +392,9 @@ export default function ClientsPage() {
                 </div>
               ) : (
                 <div style={{ display: 'flex', gap: 8 }}>
-                  <button onClick={() => sendSignupInviteToClient(selectedClient)} disabled={sendingInvite} title="For clients added by hand with no portal login yet — sends them a link to set a password and see everything already on file under their email." style={{ fontSize: 11, letterSpacing: '0.09em', textTransform: 'uppercase', padding: '7px 16px', borderRadius: 3, border: '0.5px solid rgba(200,194,187,0.2)', color: 'rgba(200,194,187,0.6)', background: 'transparent', cursor: sendingInvite ? 'not-allowed' : 'pointer', fontFamily: 'inherit' }}>{sendingInvite ? 'Sending...' : 'Send signup invite'}</button>
+                  {selectedClientHasAccount === false && (
+                    <button onClick={() => sendSignupInviteToClient(selectedClient)} disabled={sendingInvite} title="For clients added by hand with no portal login yet — sends them a link to set a password and see everything already on file under their email." style={{ fontSize: 11, letterSpacing: '0.09em', textTransform: 'uppercase', padding: '7px 16px', borderRadius: 3, border: '0.5px solid rgba(200,194,187,0.2)', color: 'rgba(200,194,187,0.6)', background: 'transparent', cursor: sendingInvite ? 'not-allowed' : 'pointer', fontFamily: 'inherit' }}>{sendingInvite ? 'Sending...' : 'Send signup invite'}</button>
+                  )}
                   <button onClick={() => deleteClientAccount(selectedClient)} disabled={deletingClient} style={{ fontSize: 11, letterSpacing: '0.09em', textTransform: 'uppercase', padding: '7px 16px', borderRadius: 3, border: '0.5px solid rgba(210,90,90,0.3)', color: 'rgba(210,90,90,0.8)', background: 'transparent', cursor: deletingClient ? 'not-allowed' : 'pointer', fontFamily: 'inherit' }}>{deletingClient ? 'Deleting...' : 'Delete account'}</button>
                   <button onClick={saveClient} disabled={saving} style={{ fontSize: 11, letterSpacing: '0.09em', textTransform: 'uppercase', padding: '7px 16px', borderRadius: 3, background: saved ? 'rgba(100,200,130,0.2)' : '#C8C2BB', color: saved ? 'rgba(100,200,130,0.9)' : '#111', border: saved ? '0.5px solid rgba(100,200,130,0.4)' : 'none', cursor: 'pointer', fontWeight: 500, fontFamily: 'inherit' }}>
                     {saving ? 'Saving...' : saved ? '✓ Saved' : 'Save changes'}
