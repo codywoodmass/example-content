@@ -743,6 +743,40 @@ export default function StudioPortal() {
       setModalSaved(true)
       setModalEditing(false)
       setTimeout(() => setModalSaved(false), 2000)
+      // This quick-edit modal doesn't expose shoot_window_start/end (date
+      // only), but a changed shoot_date still has to reach the existing
+      // Google Calendar event — otherwise the date change saves here while
+      // the old event just sits on the calendar at its old date, looking
+      // like a leftover duplicate booking. Patches the same event (by
+      // calendar_event_id) rather than creating a new one, same as every
+      // other shoot-date edit path.
+      if (modalProject.shoot_date && modalProject.shoot_window_start && modalProject.shoot_window_end) {
+        try {
+          const res = await fetch('/api/calendar', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              title: `Example Content — ${modalProject.title || modalProject.address || 'Shoot'}`,
+              date: modalProject.shoot_date,
+              startTime: modalProject.shoot_window_start,
+              endTime: modalProject.shoot_window_end,
+              clientEmail: modalProject.email,
+              location: modalProject.address || '',
+              description: `Confirmed shoot for ${modalProject.client || modalProject.email}${modalProject.deliverables ? '\n' + modalProject.deliverables : ''}`,
+              eventId: modalProject.calendar_event_id || undefined,
+            }),
+          })
+          const calData = await res.json()
+          if (calData.success && calData.eventId && calData.eventId !== modalProject.calendar_event_id) {
+            await supabase.from('projects1').update({ calendar_event_id: calData.eventId }).eq('id', modalProject.id)
+            setDashProjects(p => p.map(proj => proj.id === modalProject.id ? { ...proj, calendar_event_id: calData.eventId } : proj))
+          } else if (!calData.success && calData.error !== 'Not authenticated') {
+            notify('Saved, but the calendar event failed to update: ' + calData.error, 'error')
+          }
+        } catch (e) {
+          console.error('Calendar sync error:', e)
+        }
+      }
     }
     setModalSaving(false)
   }
