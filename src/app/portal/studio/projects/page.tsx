@@ -2031,8 +2031,7 @@ function ProjectsPageInner() {
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '18px 24px', borderBottom: '0.5px solid rgba(200,194,187,0.09)', position: 'sticky', top: 0, background: '#1A1F28', zIndex: 1 }}>
               <div style={{ flex: 1, marginRight: 16 }}>
                 <input value={modalProject.title} onChange={e => setModalProject(p => { const u = p ? { ...p, title: e.target.value } : p; if (u) triggerAutoSave(u); return u })} placeholder="Project title" style={{ fontSize: 15, fontWeight: 500, color: '#fff', background: 'rgba(200,194,187,0.04)', border: '0.5px solid rgba(200,194,187,0.15)', borderRadius: 4, padding: '5px 8px', outline: 'none', fontFamily: 'inherit', width: '100%' }} />
-                {modalProject.category === 'Property' && modalProject.address && <div style={{ fontSize: 11, color: 'rgba(200,194,187,0.4)', marginTop: 4 }}>{modalProject.address}</div>}
-                <div style={{ fontSize: 11, color: 'rgba(200,194,187,0.4)', marginTop: 2 }}>{modalProject.client}</div>
+                <div style={{ fontSize: 11, color: 'rgba(200,194,187,0.4)', marginTop: 4 }}>{modalProject.client}</div>
               </div>
               <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
                 {modalSaved && <span style={{ fontSize: 11, color: 'rgba(100,200,130,0.8)', letterSpacing: '0.08em', textTransform: 'uppercase' }}>✓ Saved</span>}

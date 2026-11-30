@@ -1065,7 +1065,14 @@ export default function StudioPortal() {
     // using it as the title fell back to a generic category label instead
     // of what the client actually called their project.
     const commercialTitle = isCommercial ? parseLabeledNotes(booking.notes).find(s => s.label?.toLowerCase() === 'project title')?.body : null
-    const title = commercialTitle || booking.address || booking.shoot_package || 'New project'
+    // Property bookings: lead with the agent's name, then just the street
+    // address — Google Places' full string ("21 Saint Andrews Terrace, St
+    // Andrews, Hamilton 3200, New Zealand") repeats the suburb/city/postcode
+    // right below the title anyway (see the Property address field), so the
+    // title itself only needs the street line.
+    const streetAddress = booking.address ? booking.address.split(',')[0].trim() : ''
+    const propertyTitle = booking.client_name ? [booking.client_name, streetAddress].filter(Boolean).join(' — ') : streetAddress
+    const title = isCommercial ? (commercialTitle || booking.address || booking.shoot_package || 'New project') : (propertyTitle || booking.shoot_package || 'New project')
     // A twilight shoot request (property bookings only) travels in the
     // booking's notes as a single machine-parseable line — see the client
     // booking form, which auto-computes the actual sunset-relative time —
