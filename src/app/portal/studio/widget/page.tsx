@@ -202,6 +202,13 @@ export default function TimeTrackerWidget() {
     ;(window as any).ecWidget?.setTracking?.(!!trackingThis)
   }, [trackingThis])
 
+  // Keeps the picker pointed at whatever's actively being tracked, so
+  // hitting pause in the compact view and then play again resumes the same
+  // project — compact mode has no dropdown to re-pick it from.
+  useEffect(() => {
+    if (trackingThis) setSelectedProject(trackingThis.project_id)
+  }, [trackingThis?.project_id])
+
   if (compact && authed && !checkingAuth) {
     return (
       <div ref={rootRef} style={{
