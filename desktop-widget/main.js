@@ -63,6 +63,7 @@ function createTray() {
   tray.setToolTip('Example Content — Time Tracker')
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: 'Show/Hide Timer', click: toggleWindow },
+    { label: 'Reload', click: () => { win?.webContents.reload() } },
     { type: 'separator' },
     { label: 'Quit EC Time Tracker', click: () => { win?.destroy(); app.exit(0) } },
   ]))
