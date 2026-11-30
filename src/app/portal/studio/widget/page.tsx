@@ -11,6 +11,11 @@ import { useTimeTracking, elapsedLabel } from '@/lib/timeTracking'
 // the floating/frameless/drag/always-on-top window chrome around it.
 const TIME_PHASES = ['Pre-Production', 'Shooting', 'Editing']
 
+// Only stages where there's actually editing/revision work to clock time
+// against — Enquiry/Pre-Production/Shooting/Completed etc. don't need a
+// project in this picker.
+const TRACKABLE_STAGES = ['Post-Production', 'Revisions', 'Awaiting Confirmation']
+
 type ProjectOption = { id: string; label: string }
 
 export default function TimeTrackerWidget() {
@@ -41,9 +46,9 @@ export default function TimeTrackerWidget() {
 
   useEffect(() => {
     if (!authed) return
-    supabase.from('projects1').select('id, client, address, title, archived').then(({ data }) => {
+    supabase.from('projects1').select('id, client, address, title, archived, stage').then(({ data }) => {
       const options = (data || [])
-        .filter(p => !p.archived)
+        .filter(p => !p.archived && TRACKABLE_STAGES.includes(p.stage))
         .map(p => ({ id: p.id, label: p.client || p.title || p.address || 'Untitled project' }))
         .sort((a, b) => a.label.localeCompare(b.label))
       setProjects(options)
