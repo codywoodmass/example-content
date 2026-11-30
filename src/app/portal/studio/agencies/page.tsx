@@ -20,6 +20,8 @@ type Client = {
   phone: string
 }
 
+type ClientOption = Client & { agency_id: string | null }
+
 export default function AgenciesPage() {
   const router = useRouter()
   const [agencies, setAgencies] = useState<Agency[]>([])
@@ -31,6 +33,10 @@ export default function AgenciesPage() {
   const [agencyClients, setAgencyClients] = useState<Client[]>([])
   const [saving, setSaving] = useState(false)
   const [saved, setSaved] = useState(false)
+  const [showAddClient, setShowAddClient] = useState(false)
+  const [addClientSearch, setAddClientSearch] = useState('')
+  const [allClients, setAllClients] = useState<ClientOption[]>([])
+  const [loadingAllClients, setLoadingAllClients] = useState(false)
 
   const inp: React.CSSProperties = { background: 'rgba(200,194,187,0.04)', border: '0.5px solid rgba(200,194,187,0.09)', borderRadius: 4, padding: '9px 12px', fontSize: 12, color: '#C8C2BB', fontFamily: 'inherit', outline: 'none', width: '100%' }
   const lbl: React.CSSProperties = { fontSize: 10, letterSpacing: '0.12em', textTransform: 'uppercase', color: 'rgba(200,194,187,0.4)', marginBottom: 6, display: 'block' }
@@ -78,6 +84,35 @@ export default function AgenciesPage() {
     setNewName('')
     loadAgencyDetails(data)
     setSaving(false)
+  }
+
+  async function openAddClient() {
+    setShowAddClient(true)
+    setAddClientSearch('')
+    setLoadingAllClients(true)
+    const { data } = await supabase.from('clients1').select('id, name, email, phone, agency_id').order('name', { ascending: true })
+    setAllClients(data || [])
+    setLoadingAllClients(false)
+  }
+
+  // Moving an agent here (not just linking an unlinked one) is deliberately
+  // allowed — re-assigning someone from one agency to another is a real,
+  // if occasional, need (an agent switching agencies), not a mistake to
+  // block.
+  async function addClientToAgency(client: ClientOption) {
+    if (!selectedAgency) return
+    const { error } = await supabase.from('clients1').update({ agency_id: selectedAgency.id }).eq('id', client.id)
+    if (error) { notify('Error: ' + error.message, 'error'); return }
+    setAgencyClients(p => [...p, client].sort((a, b) => (a.name || a.email).localeCompare(b.name || b.email)))
+    setAllClients(p => p.map(c => c.id === client.id ? { ...c, agency_id: selectedAgency.id } : c))
+  }
+
+  async function removeClientFromAgency(client: Client) {
+    if (!(await confirmDialog(`Remove ${client.name || client.email} from this agency? Their future property invoices will be billed to them individually instead.`))) return
+    const { error } = await supabase.from('clients1').update({ agency_id: null }).eq('id', client.id)
+    if (error) { notify('Error: ' + error.message, 'error'); return }
+    setAgencyClients(p => p.filter(c => c.id !== client.id))
+    setAllClients(p => p.map(c => c.id === client.id ? { ...c, agency_id: null } : c))
   }
 
   async function deleteAgency() {
@@ -166,13 +201,19 @@ export default function AgenciesPage() {
                 )}
               </div>
               <div style={{ background: '#1A1F28', border: '0.5px solid rgba(200,194,187,0.09)', borderRadius: 7, overflow: 'hidden' }}>
-                <div style={{ padding: '13px 18px', borderBottom: '0.5px solid rgba(200,194,187,0.09)', fontSize: 12, fontWeight: 500, color: '#C8C2BB' }}>Agents at this agency</div>
+                <div style={{ padding: '13px 18px', borderBottom: '0.5px solid rgba(200,194,187,0.09)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <span style={{ fontSize: 12, fontWeight: 500, color: '#C8C2BB' }}>Agents at this agency</span>
+                  <button onClick={openAddClient} style={{ fontSize: 10, letterSpacing: '0.08em', textTransform: 'uppercase', padding: '6px 12px', borderRadius: 3, border: '0.5px solid rgba(200,194,187,0.25)', color: '#C8C2BB', background: 'transparent', cursor: 'pointer', fontFamily: 'inherit', fontWeight: 500 }}>+ Add client</button>
+                </div>
                 {agencyClients.length === 0 ? (
-                  <div style={{ padding: '20px 18px', fontSize: 12, color: 'rgba(200,194,187,0.25)' }}>No agents linked yet — assign this agency from a client's details page.</div>
+                  <div style={{ padding: '20px 18px', fontSize: 12, color: 'rgba(200,194,187,0.25)' }}>No agents linked yet — add one above, or assign this agency from a client's own details page.</div>
                 ) : agencyClients.map((c, i) => (
-                  <div key={c.id} onClick={() => router.push('/portal/studio/clients')} style={{ padding: '12px 18px', borderBottom: i < agencyClients.length - 1 ? '0.5px solid rgba(200,194,187,0.06)' : 'none', cursor: 'pointer' }}>
-                    <div style={{ fontSize: 12, fontWeight: 500, color: '#C8C2BB' }}>{c.name || c.email}</div>
-                    <div style={{ fontSize: 11, color: 'rgba(200,194,187,0.4)' }}>{c.email}{c.phone ? ` · ${c.phone}` : ''}</div>
+                  <div key={c.id} style={{ padding: '12px 18px', borderBottom: i < agencyClients.length - 1 ? '0.5px solid rgba(200,194,187,0.06)' : 'none', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <div onClick={() => router.push('/portal/studio/clients')} style={{ cursor: 'pointer' }}>
+                      <div style={{ fontSize: 12, fontWeight: 500, color: '#C8C2BB' }}>{c.name || c.email}</div>
+                      <div style={{ fontSize: 11, color: 'rgba(200,194,187,0.4)' }}>{c.email}{c.phone ? ` · ${c.phone}` : ''}</div>
+                    </div>
+                    <button onClick={() => removeClientFromAgency(c)} style={{ fontSize: 10, letterSpacing: '0.08em', textTransform: 'uppercase', padding: '5px 10px', borderRadius: 3, border: '0.5px solid rgba(210,90,90,0.3)', color: 'rgba(210,90,90,0.8)', background: 'transparent', cursor: 'pointer', fontFamily: 'inherit', flexShrink: 0 }}>Remove</button>
                   </div>
                 ))}
               </div>
@@ -191,6 +232,43 @@ export default function AgenciesPage() {
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
               <button onClick={() => { setShowNewModal(false); setNewName('') }} style={{ fontSize: 11, letterSpacing: '0.09em', textTransform: 'uppercase', padding: '8px 16px', borderRadius: 3, border: '0.5px solid rgba(200,194,187,0.2)', color: 'rgba(200,194,187,0.5)', background: 'transparent', cursor: 'pointer', fontFamily: 'inherit' }}>Cancel</button>
               <button onClick={addAgency} disabled={!newName.trim() || saving} style={{ fontSize: 11, letterSpacing: '0.09em', textTransform: 'uppercase', padding: '8px 16px', borderRadius: 3, background: newName.trim() ? '#C8C2BB' : 'rgba(200,194,187,0.1)', color: newName.trim() ? '#111' : 'rgba(200,194,187,0.2)', border: 'none', cursor: newName.trim() ? 'pointer' : 'not-allowed', fontWeight: 500, fontFamily: 'inherit' }}>Create agency</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ADD CLIENT TO AGENCY MODAL */}
+      {showAddClient && selectedAgency && (
+        <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.7)', zIndex: 100, display: 'flex', alignItems: 'center', justifyContent: 'center' }} onClick={() => setShowAddClient(false)}>
+          <div onClick={e => e.stopPropagation()} style={{ background: '#1A1F28', border: '0.5px solid rgba(200,194,187,0.15)', borderRadius: 10, padding: 28, width: 440, maxWidth: '95vw', maxHeight: '80vh', display: 'flex', flexDirection: 'column' }}>
+            <div style={{ fontSize: 14, fontWeight: 500, color: '#fff', marginBottom: 4 }}>Add a client to {selectedAgency.name}</div>
+            <div style={{ fontSize: 11, color: 'rgba(200,194,187,0.4)', marginBottom: 16 }}>Already assigned elsewhere? Picking them here moves them to this agency.</div>
+            <input autoFocus value={addClientSearch} onChange={e => setAddClientSearch(e.target.value)} placeholder="Search clients..." style={{ ...inp, marginBottom: 14, flexShrink: 0 }} />
+            <div style={{ overflowY: 'auto', flex: 1, border: '0.5px solid rgba(200,194,187,0.09)', borderRadius: 6 }}>
+              {loadingAllClients ? (
+                <div style={{ padding: 20, color: 'rgba(200,194,187,0.3)', fontSize: 12 }}>Loading...</div>
+              ) : (() => {
+                const q = addClientSearch.trim().toLowerCase()
+                const candidates = allClients
+                  .filter(c => c.agency_id !== selectedAgency.id)
+                  .filter(c => !q || c.name?.toLowerCase().includes(q) || c.email?.toLowerCase().includes(q))
+                if (candidates.length === 0) return <div style={{ padding: 20, color: 'rgba(200,194,187,0.25)', fontSize: 12 }}>No matching clients</div>
+                return candidates.map((c, i) => {
+                  const currentAgency = agencies.find(a => a.id === c.agency_id)
+                  return (
+                    <div key={c.id} onClick={() => addClientToAgency(c)} style={{ padding: '11px 14px', borderBottom: i < candidates.length - 1 ? '0.5px solid rgba(200,194,187,0.06)' : 'none', cursor: 'pointer', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontSize: 12, fontWeight: 500, color: '#C8C2BB' }}>{c.name || c.email}</div>
+                        <div style={{ fontSize: 11, color: 'rgba(200,194,187,0.4)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{c.email}</div>
+                      </div>
+                      {currentAgency && <span style={{ fontSize: 9, letterSpacing: '0.08em', textTransform: 'uppercase', padding: '2px 7px', borderRadius: 2, background: 'rgba(210,175,80,0.1)', color: 'rgba(210,175,80,0.8)', flexShrink: 0 }}>at {currentAgency.name}</span>}
+                    </div>
+                  )
+                })
+              })()}
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 16, flexShrink: 0 }}>
+              <button onClick={() => setShowAddClient(false)} style={{ fontSize: 11, letterSpacing: '0.09em', textTransform: 'uppercase', padding: '8px 16px', borderRadius: 3, border: '0.5px solid rgba(200,194,187,0.2)', color: 'rgba(200,194,187,0.5)', background: 'transparent', cursor: 'pointer', fontFamily: 'inherit' }}>Done</button>
             </div>
           </div>
         </div>
