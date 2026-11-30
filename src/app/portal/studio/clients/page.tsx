@@ -177,25 +177,33 @@ export default function ClientsPage() {
     setSendingInvite(true)
     try {
       const { data: existing } = await supabase.from('clients1').select('*').ilike('email', email).maybeSingle()
-      if (existing && existing.status !== 'invited') {
-        notify(`${existing.name || email} is already a client.`, 'error')
-        setSendingInvite(false)
-        return
-      }
       const res = await fetch('/api/notify-client-invite', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ invitedEmail: email, invitedName: inviteName.trim() }),
       })
       const data = await res.json()
+      // The server checks for a real auth account (not clients1.status —
+      // a hand-added client row is no signal of whether they've ever
+      // actually signed in), so this is the first point anyone finds out
+      // whether this person already has portal access.
+      if (data.alreadyHasAccount) {
+        notify(`${existing?.name || email} already has a portal account.`, 'error')
+        setSendingInvite(false)
+        return
+      }
       if (!data.emailSent) {
         notify('Could not send the invite email — check Resend is configured.', 'error')
         setSendingInvite(false)
         return
       }
       if (existing) {
-        // Re-inviting someone who hasn't signed up yet — just refresh the
-        // name if one was given this time, no duplicate row.
+        // Re-inviting someone who already has a clients1 row — just refresh
+        // the name if one was given this time. Deliberately doesn't touch
+        // `status`: that's what puts a row behind "Cancel invite" (a hard
+        // delete), which is fine for a brand-new placeholder row but not for
+        // an existing one that may already carry real booking/project
+        // history under this email.
         if (inviteName.trim() && inviteName.trim() !== existing.name) {
           await supabase.from('clients1').update({ name: inviteName.trim() }).eq('id', existing.id)
           setClients(p => p.map(c => c.id === existing.id ? { ...c, name: inviteName.trim() } : c))
@@ -211,6 +219,31 @@ export default function ClientsPage() {
       setShowInviteModal(false)
       setInviteEmail('')
       setInviteName('')
+    } catch (e: any) {
+      notify('Error sending invite: ' + e.message, 'error')
+    }
+    setSendingInvite(false)
+  }
+
+  // Same endpoint as the top-level "+ Invite Client" flow, just fired
+  // straight from an existing client's own details — the common case this
+  // solves is the backlog of hand-added clients1 rows with no login behind
+  // them at all, who need no new row created, just a nudge to finish
+  // setting one up and reclaim everything already on file under their email.
+  // Deliberately doesn't touch `status` — see the comment in sendClientInvite
+  // on why that's reserved for brand-new placeholder rows only.
+  async function sendSignupInviteToClient(client: Client) {
+    setSendingInvite(true)
+    try {
+      const res = await fetch('/api/notify-client-invite', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ invitedEmail: client.email, invitedName: client.name }),
+      })
+      const data = await res.json()
+      if (data.alreadyHasAccount) { notify(`${client.name || client.email} already has a portal account.`, 'error'); setSendingInvite(false); return }
+      if (!data.emailSent) { notify('Could not send the invite email — check Resend is configured.', 'error'); setSendingInvite(false); return }
+      notify(`Signup invite sent to ${client.email}.`, 'success')
     } catch (e: any) {
       notify('Error sending invite: ' + e.message, 'error')
     }
@@ -349,6 +382,7 @@ export default function ClientsPage() {
                 </div>
               ) : (
                 <div style={{ display: 'flex', gap: 8 }}>
+                  <button onClick={() => sendSignupInviteToClient(selectedClient)} disabled={sendingInvite} title="For clients added by hand with no portal login yet — sends them a link to set a password and see everything already on file under their email." style={{ fontSize: 11, letterSpacing: '0.09em', textTransform: 'uppercase', padding: '7px 16px', borderRadius: 3, border: '0.5px solid rgba(200,194,187,0.2)', color: 'rgba(200,194,187,0.6)', background: 'transparent', cursor: sendingInvite ? 'not-allowed' : 'pointer', fontFamily: 'inherit' }}>{sendingInvite ? 'Sending...' : 'Send signup invite'}</button>
                   <button onClick={() => deleteClientAccount(selectedClient)} disabled={deletingClient} style={{ fontSize: 11, letterSpacing: '0.09em', textTransform: 'uppercase', padding: '7px 16px', borderRadius: 3, border: '0.5px solid rgba(210,90,90,0.3)', color: 'rgba(210,90,90,0.8)', background: 'transparent', cursor: deletingClient ? 'not-allowed' : 'pointer', fontFamily: 'inherit' }}>{deletingClient ? 'Deleting...' : 'Delete account'}</button>
                   <button onClick={saveClient} disabled={saving} style={{ fontSize: 11, letterSpacing: '0.09em', textTransform: 'uppercase', padding: '7px 16px', borderRadius: 3, background: saved ? 'rgba(100,200,130,0.2)' : '#C8C2BB', color: saved ? 'rgba(100,200,130,0.9)' : '#111', border: saved ? '0.5px solid rgba(100,200,130,0.4)' : 'none', cursor: 'pointer', fontWeight: 500, fontFamily: 'inherit' }}>
                     {saving ? 'Saving...' : saved ? '✓ Saved' : 'Save changes'}

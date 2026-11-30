@@ -51,6 +51,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ success: true, emailSent: false, hasAccount, note: 'RESEND_API_KEY not configured — in-portal notification only' })
   }
 
+  const signupUrl = new URL(`/signup?email=${encodeURIComponent(emailTarget)}`, req.nextUrl.origin).toString()
   const viewCopy = hasAccount
     ? 'Your content for <strong style="color:#111111;">' + title + '</strong> has been delivered and is ready to view in your portal.'
     : 'Your content for <strong style="color:#111111;">' + title + '</strong> has been delivered. Click below to view, preview and download your files — no account needed.'
@@ -68,7 +69,9 @@ export async function POST(req: NextRequest) {
           intro: `Hi ${clientName || 'there'},`,
           bodyHtml: `<p style="margin:0;">${viewCopy}</p>`,
           cta: { label: 'View your content', url: viewUrl },
-          note: hasAccount ? 'You can view, preview and download your files any time from your Example Content portal.' : 'No account or password needed — this link is just for you.',
+          note: hasAccount
+            ? 'You can view, preview and download your files any time from your Example Content portal.'
+            : `No account or password needed — this link is just for you. Want to see this and every other job in one place instead? <a href="${signupUrl}" style="color:#3a362f;">Set up a free account</a>.`,
         }),
       }),
     })

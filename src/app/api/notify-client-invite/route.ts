@@ -1,16 +1,30 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { renderEmail } from '@/lib/emailTemplate'
+import { emailHasAccount } from '@/lib/account'
 
-// Studio inviting a brand-new client to set up their own portal account —
-// distinct from notify-team-invite, which is an existing client adding a
-// sub-user to their account. No DB write here, same email-only split as
-// the rest of the notify-* routes; there's no invite row to create since
-// the client just signs up normally once they click through.
+// Studio inviting a client to set up their own portal account — either a
+// brand-new contact, or (just as often) one of the many clients1 rows the
+// studio has hand-added over time with no login behind them yet. Distinct
+// from notify-team-invite, which is an existing client adding a sub-user to
+// their account. No DB write here, same email-only split as the rest of the
+// notify-* routes; there's no invite row to create since the client just
+// signs up normally once they click through, and ensureClientProfile merges
+// straight into whatever clients1 row already matches their email — their
+// past bookings/projects (joined by email, not an account id) show up
+// immediately, nothing to migrate.
 export async function POST(req: NextRequest) {
   const { invitedEmail, invitedName } = await req.json()
 
   if (!invitedEmail) {
     return NextResponse.json({ error: 'Missing invitedEmail' }, { status: 400 })
+  }
+
+  // A clients1 row's own `status` isn't a reliable "already signed up"
+  // signal — a hand-added client row has no particular status set, which
+  // used to read as "already a client" and silently block ever inviting
+  // them. The real question is whether an auth account exists at all.
+  if (await emailHasAccount(invitedEmail)) {
+    return NextResponse.json({ success: true, emailSent: false, alreadyHasAccount: true })
   }
 
   const resendKey = process.env.RESEND_API_KEY

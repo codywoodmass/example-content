@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { formatTime12 } from '@/lib/time'
 import { renderEmail } from '@/lib/emailTemplate'
 import { buildShootIcs } from '@/lib/ics'
+import { emailHasAccount } from '@/lib/account'
 
 // Fires when the studio confirms a booking directly (no date negotiation) —
 // confirmBooking() in the studio portal used to only write an in-app
@@ -20,7 +21,15 @@ export async function POST(req: NextRequest) {
 
   const dateLabel = date ? new Date(`${date}T12:00:00`).toLocaleDateString('en-NZ', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }) : null
   const timeLabel = startTime && endTime ? `${formatTime12(startTime)} – ${formatTime12(endTime)}` : null
-  const portalUrl = new URL('/portal/client', req.nextUrl.origin).toString()
+  // A client with no portal login yet (the many clients1 rows added by hand
+  // over time) would otherwise hit a dead-end login wall clicking "Open
+  // portal" — send them to set one up instead, which also surfaces every
+  // past/future job already on file under their email the moment they do.
+  const hasAccount = await emailHasAccount(emailTarget)
+  const ctaUrl = hasAccount
+    ? new URL('/portal/client', req.nextUrl.origin).toString()
+    : new URL(`/signup?email=${encodeURIComponent(emailTarget)}`, req.nextUrl.origin).toString()
+  const ctaLabel = hasAccount ? 'Open portal' : 'Set up your account'
 
   try {
     const resendKey = process.env.RESEND_API_KEY
@@ -53,8 +62,9 @@ export async function POST(req: NextRequest) {
         html: renderEmail({
           heading: 'Your shoot<br/>is confirmed.',
           intro: `Hi ${clientName || 'there'},`,
-          bodyHtml: `<p style="margin:0;">${title ? '<strong style="color:#111111;">' + title + '</strong> is ' : 'Your booking is '}confirmed${dateLabel ? ' for <strong style="color:#111111;">' + dateLabel + '</strong>' : ''}${timeLabel ? ' at <strong style="color:#111111;">' + timeLabel + '</strong>' : ''}. Head to your portal for the full details, or add it straight to your calendar from the attachment on this email.</p>`,
-          cta: { label: 'Open portal', url: portalUrl },
+          bodyHtml: `<p style="margin:0;">${title ? '<strong style="color:#111111;">' + title + '</strong> is ' : 'Your booking is '}confirmed${dateLabel ? ' for <strong style="color:#111111;">' + dateLabel + '</strong>' : ''}${timeLabel ? ' at <strong style="color:#111111;">' + timeLabel + '</strong>' : ''}. ${hasAccount ? 'Head to your portal for the full details, or add it straight to your calendar from the attachment on this email.' : 'Add it straight to your calendar from the attachment on this email, or set up your account below to see the full details.'}</p>`,
+          cta: { label: ctaLabel, url: ctaUrl },
+          note: hasAccount ? undefined : 'Setting up an account also brings in every other job already booked under this email.',
         }),
         attachments,
       }),
