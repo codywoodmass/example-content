@@ -109,6 +109,19 @@ function briefTemplate(title: string): string {
   )
 }
 
+function shotListTemplate(title: string): string {
+  const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+  const section = (heading: string, tag: 'p' | 'li', hint: string) =>
+    `<h2>${heading}</h2><${tag === 'p' ? 'p' : 'ul><li'} data-placeholder="${esc(hint)}"></${tag === 'p' ? 'p' : 'li></ul'}><hr/>`
+  return (
+    `<h1>${esc(title)} — Concept & Shot List</h1>` +
+    section('Concept', 'p', "What's the big idea for this piece — the hook, the narrative arc, the overall feel?") +
+    section('Shot List', 'li', 'List each shot: angle, movement, subject, approx. duration...') +
+    section('Locations / Setups', 'li', 'Each distinct location or setup this shot list covers...') +
+    `<h2>Additional Notes</h2><p data-placeholder="Equipment needs, timing constraints, anything else..."></p>`
+  )
+}
+
 const STAGES =['Enquiry', 'Pre-Production', 'Shooting', 'Post-Production', 'Revisions', 'Awaiting Confirmation', 'Completed']
 
 // Mirrors the client-facing property packages in portal/client/page.tsx so a manually
@@ -153,6 +166,7 @@ type Project = {
   from_booking: boolean
   general_notes: string
   studio_brief: string
+  shot_list_doc: string
   editor_notes: string
   archived: boolean
   deliverables: string
@@ -819,6 +833,18 @@ function ProjectsPageInner() {
   const [briefSaving, setBriefSaving] = useState(false)
   const [briefSaved, setBriefSaved] = useState(false)
 
+  // Shot List & Concept doc — a second document living alongside the Brief,
+  // switched via docTab. Same editing/autosave/export model as the brief,
+  // just its own column (shot_list_doc) and its own pending-save state —
+  // the two share one editor DOM node (briefEditorRef) since only one is
+  // ever visible at a time, rather than mounting two full toolbars/editors.
+  const [docTab, setDocTab] = useState<'brief' | 'shotlist'>('brief')
+  const [shotListDocContent, setShotListDocContent] = useState('')
+  const shotListContentRef = useRef('')
+  const shotListSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const [shotListSaving, setShotListSaving] = useState(false)
+  const [shotListSaved, setShotListSaved] = useState(false)
+
   function autoSaveBrief(html: string, projectId: string) {
     if (briefSaveTimerRef.current) clearTimeout(briefSaveTimerRef.current)
     setBriefSaving(true)
@@ -833,28 +859,78 @@ function ProjectsPageInner() {
     }, 800)
   }
 
-  // Loads the brief into the editor when its tab becomes active, and flushes
-  // any not-yet-autosaved edit when leaving the tab or switching projects —
-  // otherwise up to 800ms of typing could be lost on a fast tab switch.
+  function autoSaveShotList(html: string, projectId: string) {
+    if (shotListSaveTimerRef.current) clearTimeout(shotListSaveTimerRef.current)
+    setShotListSaving(true)
+    shotListSaveTimerRef.current = setTimeout(async () => {
+      await supabase.from('projects1').update({ shot_list_doc: html }).eq('id', projectId)
+      setModalProject(p => p ? { ...p, shot_list_doc: html } : p)
+      setProjects(ps => ps.map(pr => pr.id === projectId ? { ...pr, shot_list_doc: html } : pr))
+      shotListSaveTimerRef.current = null
+      setShotListSaving(false)
+      setShotListSaved(true)
+      setTimeout(() => setShotListSaved(false), 2000)
+    }, 800)
+  }
+
+  // Branded-PDF export, same mechanism as the quote generator (and
+  // pitches/invoices): stash the data in localStorage and open a dedicated
+  // print page that reads it and triggers window.print(). Uses the live
+  // in-progress content for whichever doc is currently open (briefContentRef
+  // / shotListContentRef) rather than modalProject's own field, which can
+  // lag up to 800ms behind an edit still mid-debounce.
+  function exportDocsAsPdf(which: 'current' | 'both') {
+    if (!modalProject) return
+    const docs: { label: string; html: string }[] = []
+    if (which === 'both' || docTab === 'brief') docs.push({ label: 'Brief', html: docTab === 'brief' ? briefContentRef.current : (modalProject.studio_brief || '') })
+    if (which === 'both' || docTab === 'shotlist') docs.push({ label: 'Concept & Shot List', html: docTab === 'shotlist' ? shotListContentRef.current : (modalProject.shot_list_doc || '') })
+    localStorage.setItem('project_doc_print_data', JSON.stringify({
+      projectTitle: modalProject.title, client: modalProject.client, docs,
+    }))
+    window.open('/portal/studio/projects/doc-print', '_blank')
+  }
+
+  // Loads whichever doc (brief or shot list) into the shared editor when its
+  // tab/sub-tab becomes active, and flushes any not-yet-autosaved edit when
+  // leaving — otherwise up to 800ms of typing could be lost on a fast
+  // tab switch.
   useEffect(() => {
     if (modalTab === 'brief' && modalProject && briefEditorRef.current) {
-      const content = modalProject.studio_brief && modalProject.studio_brief.startsWith('<') ? modalProject.studio_brief : briefTemplate(modalProject.title)
-      setBriefDocContent(content)
-      briefContentRef.current = content
-      briefEditorRef.current.innerHTML = content
+      if (docTab === 'brief') {
+        const content = modalProject.studio_brief && modalProject.studio_brief.startsWith('<') ? modalProject.studio_brief : briefTemplate(modalProject.title)
+        setBriefDocContent(content)
+        briefContentRef.current = content
+        briefEditorRef.current.innerHTML = content
+      } else {
+        const content = modalProject.shot_list_doc && modalProject.shot_list_doc.startsWith('<') ? modalProject.shot_list_doc : shotListTemplate(modalProject.title)
+        setShotListDocContent(content)
+        shotListContentRef.current = content
+        briefEditorRef.current.innerHTML = content
+      }
       briefEditorRef.current.focus()
     }
     const projectId = modalProject?.id
+    const activeDocTab = docTab
     return () => {
-      if (briefSaveTimerRef.current && projectId) {
-        clearTimeout(briefSaveTimerRef.current)
-        briefSaveTimerRef.current = null
-        const html = briefContentRef.current
-        supabase.from('projects1').update({ studio_brief: html }).eq('id', projectId)
-        setProjects(ps => ps.map(pr => pr.id === projectId ? { ...pr, studio_brief: html } : pr))
+      if (activeDocTab === 'brief') {
+        if (briefSaveTimerRef.current && projectId) {
+          clearTimeout(briefSaveTimerRef.current)
+          briefSaveTimerRef.current = null
+          const html = briefContentRef.current
+          supabase.from('projects1').update({ studio_brief: html }).eq('id', projectId)
+          setProjects(ps => ps.map(pr => pr.id === projectId ? { ...pr, studio_brief: html } : pr))
+        }
+      } else {
+        if (shotListSaveTimerRef.current && projectId) {
+          clearTimeout(shotListSaveTimerRef.current)
+          shotListSaveTimerRef.current = null
+          const html = shotListContentRef.current
+          supabase.from('projects1').update({ shot_list_doc: html }).eq('id', projectId)
+          setProjects(ps => ps.map(pr => pr.id === projectId ? { ...pr, shot_list_doc: html } : pr))
+        }
       }
     }
-  }, [modalTab, modalProject?.id])
+  }, [modalTab, docTab, modalProject?.id])
   const [briefLoading, setBriefLoading] = useState(false)
   const [briefGenerated, setBriefGenerated] = useState(false)
   const [showArchived, setShowArchived] = useState(false)
@@ -2280,7 +2356,9 @@ function ProjectsPageInner() {
                 <div style={{ marginBottom: 20 }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
                     <div style={{ fontSize: 11, color: 'rgba(200,194,187,0.4)' }}>Internal document · visible to studio only</div>
-                    {(briefSaving || briefSaved) && <span style={{ fontSize: 11, color: briefSaving ? 'rgba(210,175,80,0.8)' : 'rgba(100,200,130,0.8)', letterSpacing: '0.08em', textTransform: 'uppercase' }}>{briefSaving ? 'Saving...' : '✓ Saved'}</span>}
+                    {(docTab === 'brief' ? (briefSaving || briefSaved) : (shotListSaving || shotListSaved)) && (
+                      <span style={{ fontSize: 11, color: (docTab === 'brief' ? briefSaving : shotListSaving) ? 'rgba(210,175,80,0.8)' : 'rgba(100,200,130,0.8)', letterSpacing: '0.08em', textTransform: 'uppercase' }}>{(docTab === 'brief' ? briefSaving : shotListSaving) ? 'Saving...' : '✓ Saved'}</span>
+                    )}
                   </div>
                   {/* REFERENCES */}
                   <div style={{ fontSize: 9, letterSpacing: '0.14em', textTransform: 'uppercase', color: 'rgba(200,194,187,0.35)', marginBottom: 10 }}>References</div>
@@ -2344,6 +2422,12 @@ function ProjectsPageInner() {
                     )}
                   </div>
                   <div style={{ height: 1, background: 'rgba(200,194,187,0.07)', margin: '4px 0 20px' }} />
+                  {/* DOC SWITCHER — Brief vs. Concept & Shot List, same editor/toolbar underneath */}
+                  <div style={{ display: 'flex', gap: 6, marginBottom: 14 }}>
+                    {[{ id: 'brief' as const, label: 'Brief' }, { id: 'shotlist' as const, label: 'Concept & Shot List' }].map(t => (
+                      <button key={t.id} onClick={() => setDocTab(t.id)} style={{ fontSize: 11, padding: '7px 14px', borderRadius: 3, border: `0.5px solid ${docTab === t.id ? '#C8C2BB' : 'rgba(200,194,187,0.15)'}`, background: docTab === t.id ? 'rgba(200,194,187,0.08)' : 'transparent', color: docTab === t.id ? '#C8C2BB' : 'rgba(200,194,187,0.35)', cursor: 'pointer', fontFamily: 'inherit' }}>{t.label}</button>
+                    ))}
+                  </div>
                   {/* TOOLBAR */}
                   <style>{`
                     .brief-tb-btn { font-family: inherit; cursor: pointer; transition: background 0.12s, color 0.12s, border-color 0.12s; }
@@ -2420,11 +2504,17 @@ function ProjectsPageInner() {
                     contentEditable
                     suppressContentEditableWarning
                     className="brief-editor"
-                    onInput={e => { const html = (e.target as HTMLDivElement).innerHTML; setBriefDocContent(html); briefContentRef.current = html; if (modalProject) autoSaveBrief(html, modalProject.id) }}
+                    onInput={e => {
+                      const html = (e.target as HTMLDivElement).innerHTML
+                      if (docTab === 'brief') { setBriefDocContent(html); briefContentRef.current = html; if (modalProject) autoSaveBrief(html, modalProject.id) }
+                      else { setShotListDocContent(html); shotListContentRef.current = html; if (modalProject) autoSaveShotList(html, modalProject.id) }
+                    }}
                     style={{ background: 'rgba(200,194,187,0.02)', border: '0.5px solid rgba(200,194,187,0.09)', borderRadius: 6, padding: '24px 32px', fontSize: 13, color: '#C8C2BB', fontFamily: 'Geist, sans-serif', lineHeight: 1.8, outline: 'none', minHeight: 420 }}
                   />
-                  <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 8 }}>
+                  <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 16, alignItems: 'center', marginTop: 8 }}>
                     <button onClick={() => navigator.clipboard.writeText(briefEditorRef.current?.innerText || '')} style={{ fontSize: 10, color: 'rgba(200,194,187,0.35)', background: 'transparent', border: 'none', cursor: 'pointer', fontFamily: 'inherit' }}>Copy plain text</button>
+                    <button onClick={() => exportDocsAsPdf('current')} style={{ fontSize: 10, letterSpacing: '0.06em', textTransform: 'uppercase', color: 'rgba(200,194,187,0.5)', background: 'transparent', border: '0.5px solid rgba(200,194,187,0.2)', borderRadius: 3, padding: '6px 12px', cursor: 'pointer', fontFamily: 'inherit' }}>↓ Export as PDF</button>
+                    <button onClick={() => exportDocsAsPdf('both')} style={{ fontSize: 10, letterSpacing: '0.06em', textTransform: 'uppercase', color: 'rgba(200,194,187,0.5)', background: 'transparent', border: '0.5px solid rgba(200,194,187,0.2)', borderRadius: 3, padding: '6px 12px', cursor: 'pointer', fontFamily: 'inherit' }}>↓ Export both as PDF</button>
                   </div>
                 </div>
               )}
