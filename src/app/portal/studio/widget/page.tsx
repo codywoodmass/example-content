@@ -1,5 +1,5 @@
 'use client'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { supabase } from '@/lib/supabase'
 import { useTimeTracking, elapsedLabel } from '@/lib/timeTracking'
 
@@ -16,7 +16,67 @@ const TIME_PHASES = ['Pre-Production', 'Shooting', 'Editing']
 // project in this picker.
 const TRACKABLE_STAGES = ['Post-Production', 'Revisions', 'Awaiting Confirmation']
 
+// Below this the panel has no room for labels/pickers — just the counter
+// and a single play/pause button, so the widget stays usable even
+// shrunk down to a tiny corner tile.
+const COMPACT_WIDTH = 170
+const COMPACT_HEIGHT = 130
+
 type ProjectOption = { id: string; label: string }
+
+// Native <select> renders its open list in its own OS-level layer on
+// macOS/Electron, which ignores the page's (and the window's) bounds
+// entirely — in a small frameless window that means the list visibly
+// spills outside the panel. This renders the open list as ordinary DOM
+// content instead, so it's clipped by the window like everything else.
+function Dropdown({ value, onChange, options, placeholder }: {
+  value: string
+  onChange: (v: string) => void
+  options: { value: string; label: string }[]
+  placeholder: string
+}) {
+  const [open, setOpen] = useState(false)
+  const ref = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (!open) return
+    function onDocDown(e: MouseEvent) {
+      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false)
+    }
+    document.addEventListener('mousedown', onDocDown)
+    return () => document.removeEventListener('mousedown', onDocDown)
+  }, [open])
+
+  const selected = options.find(o => o.value === value)
+
+  return (
+    <div ref={ref} style={{ position: 'relative' }}>
+      <button type="button" onClick={() => setOpen(o => !o)} style={{
+        width: '100%', textAlign: 'left', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6,
+        background: 'rgba(200,194,187,0.06)', border: '0.5px solid rgba(200,194,187,0.15)', borderRadius: 4,
+        padding: '7px 9px', fontSize: 12, color: selected ? '#C8C2BB' : 'rgba(200,194,187,0.4)', fontFamily: 'inherit', cursor: 'pointer',
+      }}>
+        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{selected?.label || placeholder}</span>
+        <span style={{ fontSize: 9, color: 'rgba(200,194,187,0.4)', flexShrink: 0 }}>▾</span>
+      </button>
+      {open && (
+        <div style={{
+          position: 'absolute', top: '100%', left: 0, right: 0, marginTop: 4, zIndex: 20,
+          maxHeight: 120, overflowY: 'auto', background: '#15181d', border: '0.5px solid rgba(200,194,187,0.2)', borderRadius: 4,
+          boxShadow: '0 4px 14px rgba(0,0,0,0.4)',
+        }}>
+          {options.map(o => (
+            <div key={o.value} onClick={() => { onChange(o.value); setOpen(false) }} style={{
+              padding: '7px 9px', fontSize: 12, cursor: 'pointer', color: '#C8C2BB',
+              background: o.value === value ? 'rgba(200,194,187,0.08)' : 'transparent',
+              overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+            }}>{o.label}</div>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
 
 export default function TimeTrackerWidget() {
   const tracker = useTimeTracking()
@@ -29,6 +89,19 @@ export default function TimeTrackerWidget() {
   const [projects, setProjects] = useState<ProjectOption[]>([])
   const [selectedProject, setSelectedProject] = useState('')
   const [phase, setPhase] = useState('Editing')
+  const [compact, setCompact] = useState(false)
+  const rootRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    const el = rootRef.current
+    if (!el) return
+    const observer = new ResizeObserver(entries => {
+      const { width, height } = entries[0].contentRect
+      setCompact(width < COMPACT_WIDTH || height < COMPACT_HEIGHT)
+    })
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [])
 
   useEffect(() => {
     supabase.auth.getSession().then(async ({ data: { session } }) => {
@@ -89,8 +162,48 @@ export default function TimeTrackerWidget() {
   const trackingThis = tracker.mine
   const currentProjectLabel = trackingThis ? projects.find(p => p.id === trackingThis.project_id)?.label || 'Untitled project' : ''
 
+  // Tells the Electron shell to swap its menu-bar icon red/idle — the main
+  // process has no view into Supabase state on its own, so the page (which
+  // already polls active_timers via useTimeTracking) reports it over the
+  // bridge preload.js exposes.
+  useEffect(() => {
+    ;(window as any).ecWidget?.setTracking?.(!!trackingThis)
+  }, [trackingThis])
+
+  if (compact && authed && !checkingAuth) {
+    return (
+      <div ref={rootRef} style={{
+        width: '100vw', height: '100vh', boxSizing: 'border-box', overflow: 'hidden',
+        background: trackingThis ? 'rgba(45,16,16,0.88)' : 'rgba(14,16,20,0.86)',
+        border: `0.5px solid ${trackingThis ? 'rgba(210,90,90,0.4)' : 'rgba(200,194,187,0.18)'}`, borderRadius: 10,
+        fontFamily: 'Geist, sans-serif', color: '#C8C2BB', display: 'flex', flexDirection: 'column',
+      }}>
+        <div style={{ ...dragStyle, height: 14, cursor: 'grab', display: 'flex', justifyContent: 'flex-end' }}>
+          <button onClick={closeWidget} style={{ ...noDragStyle, background: 'transparent', border: 'none', color: 'rgba(200,194,187,0.4)', fontSize: 11, cursor: 'pointer', padding: '0 5px', lineHeight: 1 }}>✕</button>
+        </div>
+        <div style={{ ...noDragStyle, flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 6 }}>
+          <div style={{ fontSize: 18, fontWeight: 600, color: trackingThis ? 'rgba(210,90,90,0.95)' : 'rgba(200,194,187,0.5)', fontVariantNumeric: 'tabular-nums' }}>
+            {trackingThis ? elapsedLabel(trackingThis.started_at, tracker.now) : '—'}
+          </div>
+          <button
+            disabled={tracker.busy || (!trackingThis && !selectedProject)}
+            onClick={() => trackingThis ? tracker.stop() : tracker.start(selectedProject, phase)}
+            title={!trackingThis && !selectedProject ? 'Expand the widget to pick a project first' : ''}
+            style={{
+              width: 30, height: 30, borderRadius: '50%', border: 'none', fontSize: 13, lineHeight: 1,
+              background: trackingThis ? '#C8C2BB' : 'rgba(210,90,90,0.12)',
+              color: trackingThis ? '#111' : 'rgba(210,90,90,0.9)',
+              cursor: tracker.busy || (!trackingThis && !selectedProject) ? 'not-allowed' : 'pointer',
+              opacity: !trackingThis && !selectedProject ? 0.4 : 1,
+            }}
+          >{trackingThis ? '⏸' : '▶'}</button>
+        </div>
+      </div>
+    )
+  }
+
   return (
-    <div style={{
+    <div ref={rootRef} style={{
       width: '100vw', height: '100vh', boxSizing: 'border-box', overflow: 'hidden',
       background: 'rgba(14,16,20,0.86)', border: '0.5px solid rgba(200,194,187,0.18)', borderRadius: 10,
       fontFamily: 'Geist, sans-serif', color: '#C8C2BB', display: 'flex', flexDirection: 'column',
@@ -103,7 +216,7 @@ export default function TimeTrackerWidget() {
         <button onClick={closeWidget} style={{ ...noDragStyle, background: 'transparent', border: 'none', color: 'rgba(200,194,187,0.4)', fontSize: 13, cursor: 'pointer', padding: '2px 4px', lineHeight: 1 }}>✕</button>
       </div>
 
-      <div style={{ flex: 1, padding: '2px 14px 14px', display: 'flex', flexDirection: 'column', justifyContent: 'center', gap: 10 }}>
+      <div style={{ flex: 1, padding: '2px 14px 14px', display: 'flex', flexDirection: 'column', justifyContent: 'center', gap: 10, overflow: 'hidden' }}>
         {checkingAuth ? (
           <div style={{ fontSize: 12, color: 'rgba(200,194,187,0.4)', textAlign: 'center' }}>Loading…</div>
         ) : !authed ? (
@@ -119,7 +232,7 @@ export default function TimeTrackerWidget() {
           </form>
         ) : trackingThis ? (
           <div style={{ ...noDragStyle, display: 'flex', flexDirection: 'column', gap: 10, alignItems: 'center', textAlign: 'center' }}>
-            <div style={{ fontSize: 12, color: 'rgba(200,194,187,0.6)' }}>{currentProjectLabel}</div>
+            <div style={{ fontSize: 12, color: 'rgba(200,194,187,0.6)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '100%' }}>{currentProjectLabel}</div>
             <div style={{ fontSize: 26, fontWeight: 600, color: 'rgba(210,90,90,0.95)', fontVariantNumeric: 'tabular-nums' }}>
               {elapsedLabel(trackingThis.started_at, tracker.now)}
             </div>
@@ -130,15 +243,10 @@ export default function TimeTrackerWidget() {
           </div>
         ) : (
           <div style={{ ...noDragStyle, display: 'flex', flexDirection: 'column', gap: 8 }}>
-            <select value={selectedProject} onChange={e => setSelectedProject(e.target.value)}
-              style={{ background: 'rgba(200,194,187,0.06)', border: '0.5px solid rgba(200,194,187,0.15)', borderRadius: 4, padding: '7px 9px', fontSize: 12, color: '#C8C2BB', fontFamily: 'inherit', outline: 'none' }}>
-              <option value="">— Pick a project —</option>
-              {projects.map(p => <option key={p.id} value={p.id}>{p.label}</option>)}
-            </select>
-            <select value={phase} onChange={e => setPhase(e.target.value)}
-              style={{ background: 'rgba(200,194,187,0.06)', border: '0.5px solid rgba(200,194,187,0.15)', borderRadius: 4, padding: '7px 9px', fontSize: 12, color: '#C8C2BB', fontFamily: 'inherit', outline: 'none' }}>
-              {TIME_PHASES.map(p => <option key={p} value={p}>{p}</option>)}
-            </select>
+            <Dropdown value={selectedProject} onChange={setSelectedProject} placeholder="— Pick a project —"
+              options={projects.map(p => ({ value: p.id, label: p.label }))} />
+            <Dropdown value={phase} onChange={setPhase} placeholder="Phase"
+              options={TIME_PHASES.map(p => ({ value: p, label: p }))} />
             <button disabled={!selectedProject || tracker.busy} onClick={() => tracker.start(selectedProject, phase)}
               style={{ fontSize: 11, letterSpacing: '0.08em', textTransform: 'uppercase', padding: '8px', borderRadius: 4, border: '0.5px solid rgba(210,90,90,0.35)', color: 'rgba(210,90,90,0.9)', background: 'rgba(210,90,90,0.08)', cursor: !selectedProject || tracker.busy ? 'not-allowed' : 'pointer', fontFamily: 'inherit', fontWeight: 500 }}>
               ▶ Start tracking

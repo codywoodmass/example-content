@@ -9,6 +9,13 @@ const WIDGET_URL = process.env.EC_WIDGET_URL || 'https://examplecontent.co.nz/po
 
 const WIDTH = 280
 const HEIGHT = 230
+// Below MIN_WIDTH/MIN_HEIGHT the page switches to its compact layout
+// (just the counter + a play/pause button) — see COMPACT_WIDTH/HEIGHT in
+// src/app/portal/studio/widget/page.tsx, which it's kept just under.
+const MIN_WIDTH = 110
+const MIN_HEIGHT = 90
+const MAX_WIDTH = 420
+const MAX_HEIGHT = 400
 
 let win = null
 let tray = null
@@ -18,12 +25,16 @@ function createWindow() {
   win = new BrowserWindow({
     width: WIDTH,
     height: HEIGHT,
+    minWidth: MIN_WIDTH,
+    minHeight: MIN_HEIGHT,
+    maxWidth: MAX_WIDTH,
+    maxHeight: MAX_HEIGHT,
     x: workArea.x + workArea.width - WIDTH - 20,
     y: workArea.y + 20,
     frame: false,
     transparent: true,
     hasShadow: true,
-    resizable: false,
+    resizable: true,
     fullscreenable: false,
     minimizable: false,
     maximizable: false,
@@ -56,10 +67,19 @@ function toggleWindow() {
   else win.show()
 }
 
-function createTray() {
+// Template images are forced monochrome by macOS (that's what lets them
+// invert automatically for light/dark menu bars) — there's no way to make
+// one show red. So "tracking" swaps to a second, non-template icon with
+// real color instead, and swaps back to the template one once stopped.
+const idleIcon = () => {
   const icon = nativeImage.createFromPath(path.join(__dirname, 'assets', 'trayTemplate.png'))
   icon.setTemplateImage(true)
-  tray = new Tray(icon)
+  return icon
+}
+const activeIcon = () => nativeImage.createFromPath(path.join(__dirname, 'assets', 'trayActive.png'))
+
+function createTray() {
+  tray = new Tray(idleIcon())
   tray.setToolTip('Example Content — Time Tracker')
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: 'Show/Hide Timer', click: toggleWindow },
@@ -71,6 +91,7 @@ function createTray() {
 }
 
 ipcMain.on('widget-hide', () => { win?.hide() })
+ipcMain.on('widget-tracking', (_e, isTracking) => { tray?.setImage(isTracking ? activeIcon() : idleIcon()) })
 
 app.whenReady().then(() => {
   // Menu-bar app with no dock icon — it's meant to live quietly in the
