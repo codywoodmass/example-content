@@ -21,7 +21,10 @@
       "category": "public.app-category.productivity",
       "icon": "assets/icon.png",
       "identity": null,
-      "target": ["dir", "zip"]
+      "target": ["dir", "zip"],
+      "extendInfo": {
+        "LSUIElement": true
+      }
     }
   }
 }
