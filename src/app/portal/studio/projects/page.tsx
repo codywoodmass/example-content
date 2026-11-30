@@ -85,6 +85,7 @@ function getEmbedInfo(input: string): { platform: string; embedUrl: string } | n
   return null
 }
 type TimeEntry = { id: string; project_id: string; phase: string; hours: number; person: string | null; entry_date: string; note: string | null; created_at: string; started_at: string | null; ended_at: string | null; billable: boolean }
+type ClientOption = { id: string; name: string; email: string; phone: string | null; company: string | null; category: string; agency_id: string | null }
 const TIME_PHASES = ['Pre-Production', 'Shooting', 'Editing']
 // Cody's own rate card for the "what should I charge" calculator on the Time
 // Tracking tab — studio-only (see userRole gate), has nothing to do with what
@@ -185,6 +186,62 @@ function attachmentIcon(name: string): string {
   if (ext === 'pdf') return '📄'
   if (['doc', 'docx'].includes(ext)) return '📝'
   return '📎'
+}
+
+// Free-typing is still allowed (this stays a plain text field underneath,
+// same as before) — the dropdown is just a faster path to the same result:
+// pick an existing clients1 row to pull in their email, or create one on
+// the spot so this project is linked to a real client record instead of a
+// name that happens to match.
+function ClientCombobox({ value, options, onChangeText, onSelectClient, onCreateNew, placeholder }: {
+  value: string
+  options: ClientOption[]
+  onChangeText: (v: string) => void
+  onSelectClient: (c: ClientOption) => void
+  onCreateNew: (typedName: string) => void
+  placeholder?: string
+}) {
+  const [open, setOpen] = useState(false)
+  const ref = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (!open) return
+    function onDocDown(e: MouseEvent) {
+      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false)
+    }
+    document.addEventListener('mousedown', onDocDown)
+    return () => document.removeEventListener('mousedown', onDocDown)
+  }, [open])
+
+  const matches = value.trim()
+    ? fuzzySearch(value, options, o => [o.name, o.email, o.company], 6)
+    : options.slice(0, 6)
+
+  return (
+    <div ref={ref} style={{ position: 'relative' }}>
+      <input
+        value={value}
+        onChange={e => { onChangeText(e.target.value); setOpen(true) }}
+        onFocus={() => setOpen(true)}
+        placeholder={placeholder}
+        style={{ background: 'rgba(200,194,187,0.04)', border: '0.5px solid rgba(200,194,187,0.15)', borderRadius: 4, padding: '8px 10px', fontSize: 12, color: '#C8C2BB', fontFamily: 'inherit', outline: 'none', width: '100%' }}
+      />
+      {open && (
+        <div style={{ position: 'absolute', top: '100%', left: 0, right: 0, marginTop: 4, zIndex: 30, maxHeight: 220, overflowY: 'auto', background: '#15181d', border: '0.5px solid rgba(200,194,187,0.2)', borderRadius: 4, boxShadow: '0 4px 14px rgba(0,0,0,0.4)' }}>
+          {matches.length === 0 && (
+            <div style={{ padding: '10px 12px', fontSize: 11, color: 'rgba(200,194,187,0.3)' }}>No matching clients</div>
+          )}
+          {matches.map(c => (
+            <div key={c.id} onClick={() => { onSelectClient(c); setOpen(false) }} style={{ padding: '9px 12px', cursor: 'pointer', borderBottom: '0.5px solid rgba(200,194,187,0.06)' }}>
+              <div style={{ fontSize: 12, color: '#C8C2BB', fontWeight: 500 }}>{c.name || c.email}</div>
+              <div style={{ fontSize: 11, color: 'rgba(200,194,187,0.4)' }}>{c.email}{c.company ? ` · ${c.company}` : ''}</div>
+            </div>
+          ))}
+          <div onClick={() => { onCreateNew(value.trim()); setOpen(false) }} style={{ padding: '9px 12px', cursor: 'pointer', fontSize: 11, letterSpacing: '0.04em', color: 'rgba(100,150,220,0.9)', fontWeight: 500 }}>+ Create new client{value.trim() ? ` "${value.trim()}"` : ''}</div>
+        </div>
+      )}
+    </div>
+  )
 }
 
 function ProjectsPageInner() {
@@ -525,6 +582,64 @@ function ProjectsPageInner() {
     supabase.from('team1').select('name, email').eq('active', true).order('created_at', { ascending: true })
       .then(({ data }) => setTeamOptions(data || []))
   }, [])
+
+  const [clientOptions, setClientOptions] = useState<ClientOption[]>([])
+  const [agencyOptions, setAgencyOptions] = useState<{ id: string; name: string }[]>([])
+  // Which form the "create new client" modal's Save should write back into —
+  // the new-project modal's newForm, or the currently-open project's
+  // modalProject — since the same picker/modal is used in both places.
+  const [clientPickerTarget, setClientPickerTarget] = useState<'new-project' | 'edit-project' | null>(null)
+  const [newClientForm, setNewClientForm] = useState({ name: '', email: '', phone: '', company: '', category: 'Property', agency_id: '' })
+  const [savingNewClient, setSavingNewClient] = useState(false)
+
+  const loadClientOptions = useCallback(() => {
+    supabase.from('clients1').select('id, name, email, phone, company, category, agency_id').order('name', { ascending: true })
+      .then(({ data }) => setClientOptions(data || []))
+  }, [])
+
+  useEffect(() => {
+    loadClientOptions()
+    supabase.from('agencies').select('id, name').order('name', { ascending: true }).then(({ data }) => setAgencyOptions(data || []))
+  }, [loadClientOptions])
+
+  function openCreateClient(target: 'new-project' | 'edit-project', prefillName: string) {
+    setClientPickerTarget(target)
+    setNewClientForm({ name: prefillName, email: '', phone: '', company: '', category: 'Property', agency_id: '' })
+  }
+
+  async function saveNewClientFromPicker() {
+    if (!newClientForm.name.trim()) return
+    setSavingNewClient(true)
+    const { data, error } = await supabase.from('clients1').insert([{
+      name: newClientForm.name.trim(),
+      email: newClientForm.email.trim() || null,
+      phone: newClientForm.phone.trim() || null,
+      company: newClientForm.company.trim() || null,
+      category: newClientForm.category,
+      agency_id: newClientForm.agency_id || null,
+      status: 'active',
+    }]).select().single()
+    if (error) { notify('Error creating client: ' + error.message, 'error'); setSavingNewClient(false); return }
+    setClientOptions(p => [...p, data].sort((a, b) => (a.name || a.email).localeCompare(b.name || b.email)))
+    if (data) applyClientSelection(data, clientPickerTarget)
+    setClientPickerTarget(null)
+    setSavingNewClient(false)
+  }
+
+  // Shared by picking an existing client and finishing the "create new
+  // client" modal — same fill-in-the-blanks result either way.
+  function applyClientSelection(client: ClientOption, target: 'new-project' | 'edit-project' | null) {
+    if (target === 'new-project') {
+      setNewForm(f => ({ ...f, client: client.name || '', email: client.email || '', category: client.category || f.category }))
+    } else if (target === 'edit-project') {
+      setModalProject(p => {
+        if (!p) return p
+        const u = { ...p, client: client.name || '', email: client.email || '' }
+        triggerAutoSave(u)
+        return u
+      })
+    }
+  }
 
   const reloadTimeEntries = useCallback((projectId: string) => {
     supabase.from('time_entries').select('*').eq('project_id', projectId).order('entry_date', { ascending: false })
@@ -1759,7 +1874,17 @@ function ProjectsPageInner() {
                   <input style={inp} value={newForm.title} onChange={e => setNewForm(f => ({ ...f, title: e.target.value }))} placeholder="e.g. Black Barn Brand Film 2026" />
                 </div>
               )}
-              <div><label style={lbl}>Client</label><input style={inp} value={newForm.client} onChange={e => setNewForm(f => ({ ...f, client: e.target.value }))} placeholder="e.g. Blackwell Properties" /></div>
+              <div>
+                <label style={lbl}>Client</label>
+                <ClientCombobox
+                  value={newForm.client}
+                  options={clientOptions}
+                  onChangeText={v => setNewForm(f => ({ ...f, client: v }))}
+                  onSelectClient={c => applyClientSelection(c, 'new-project')}
+                  onCreateNew={typedName => openCreateClient('new-project', typedName)}
+                  placeholder="e.g. Anya Bliss"
+                />
+              </div>
               <div><label style={lbl}>Contact person</label><input style={inp} value={newForm.contact} onChange={e => setNewForm(f => ({ ...f, contact: e.target.value }))} placeholder="e.g. James Blackwell" /></div>
               <div style={{ gridColumn: 'span 2' }}><label style={lbl}>Email</label><input style={inp} type="email" value={newForm.email} onChange={e => setNewForm(f => ({ ...f, email: e.target.value }))} placeholder="client@email.com" /></div>
               {newForm.category !== 'Property' && (
@@ -1786,6 +1911,38 @@ function ProjectsPageInner() {
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
               <button onClick={() => setShowNewModal(false)} style={{ fontSize: 11, letterSpacing: '0.09em', textTransform: 'uppercase', padding: '8px 16px', borderRadius: 3, border: '0.5px solid rgba(200,194,187,0.2)', color: 'rgba(200,194,187,0.5)', background: 'transparent', cursor: 'pointer', fontFamily: 'inherit' }}>Cancel</button>
               <button onClick={addProject} disabled={saving || !newForm.title || !newForm.client} style={{ fontSize: 11, letterSpacing: '0.09em', textTransform: 'uppercase', padding: '8px 16px', borderRadius: 3, background: saving || !newForm.title || !newForm.client ? 'rgba(200,194,187,0.1)' : '#C8C2BB', color: saving || !newForm.title || !newForm.client ? 'rgba(200,194,187,0.2)' : '#111', border: 'none', cursor: saving || !newForm.title || !newForm.client ? 'not-allowed' : 'pointer', fontWeight: 500, fontFamily: 'inherit' }}>{saving ? 'Saving...' : 'Create project'}</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* CREATE CLIENT (from the Client picker, new-project or edit-project) */}
+      {clientPickerTarget && (
+        <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.75)', zIndex: 110, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20 }}>
+          <div style={{ background: '#1A1F28', border: '0.5px solid rgba(200,194,187,0.15)', borderRadius: 10, padding: 28, width: 440, maxWidth: '95vw' }}>
+            <div style={{ fontSize: 14, fontWeight: 500, color: '#fff', marginBottom: 20 }}>New client</div>
+            <div className="ec-form-grid-2" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 14, marginBottom: 20 }}>
+              <div><label style={lbl}>Full name</label><input autoFocus style={inp} value={newClientForm.name} onChange={e => setNewClientForm(f => ({ ...f, name: e.target.value }))} placeholder="e.g. Anya Bliss" /></div>
+              <div><label style={lbl}>Email</label><input style={inp} type="email" value={newClientForm.email} onChange={e => setNewClientForm(f => ({ ...f, email: e.target.value }))} placeholder="anya@lugtons.co.nz" /></div>
+              <div><label style={lbl}>Phone</label><input style={inp} value={newClientForm.phone} onChange={e => setNewClientForm(f => ({ ...f, phone: e.target.value }))} placeholder="021 123 4567" /></div>
+              <div><label style={lbl}>Company</label><input style={inp} value={newClientForm.company} onChange={e => setNewClientForm(f => ({ ...f, company: e.target.value }))} placeholder="e.g. Lugtons" /></div>
+              <div>
+                <label style={lbl}>Category</label>
+                <select style={inp} value={newClientForm.category} onChange={e => setNewClientForm(f => ({ ...f, category: e.target.value }))}>
+                  <option>Property</option><option>Commercial</option><option>Events</option><option>Socials</option>
+                </select>
+              </div>
+              <div>
+                <label style={lbl}>Agency — groups property invoices</label>
+                <select style={inp} value={newClientForm.agency_id} onChange={e => setNewClientForm(f => ({ ...f, agency_id: e.target.value }))}>
+                  <option value="">No agency</option>
+                  {agencyOptions.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
+                </select>
+              </div>
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
+              <button onClick={() => setClientPickerTarget(null)} style={{ fontSize: 11, letterSpacing: '0.09em', textTransform: 'uppercase', padding: '8px 16px', borderRadius: 3, border: '0.5px solid rgba(200,194,187,0.2)', color: 'rgba(200,194,187,0.5)', background: 'transparent', cursor: 'pointer', fontFamily: 'inherit' }}>Cancel</button>
+              <button onClick={saveNewClientFromPicker} disabled={savingNewClient || !newClientForm.name.trim()} style={{ fontSize: 11, letterSpacing: '0.09em', textTransform: 'uppercase', padding: '8px 16px', borderRadius: 3, background: savingNewClient || !newClientForm.name.trim() ? 'rgba(200,194,187,0.1)' : '#C8C2BB', color: savingNewClient || !newClientForm.name.trim() ? 'rgba(200,194,187,0.2)' : '#111', border: 'none', cursor: savingNewClient || !newClientForm.name.trim() ? 'not-allowed' : 'pointer', fontWeight: 500, fontFamily: 'inherit' }}>{savingNewClient ? 'Saving...' : 'Create client'}</button>
             </div>
           </div>
         </div>
@@ -1879,8 +2036,20 @@ function ProjectsPageInner() {
               {modalTab === 'overview' && (
               <>
               <div className="ec-form-grid-2" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16, marginBottom: 20 }}>
+                <div>
+                  <div style={{ fontSize: 9, letterSpacing: '0.14em', textTransform: 'uppercase', color: 'rgba(200,194,187,0.35)', marginBottom: 6 }}>Client</div>
+                  {modalEditing ? (
+                    <ClientCombobox
+                      value={modalProject.client || ''}
+                      options={clientOptions}
+                      onChangeText={v => setModalProject(p => { const u = p ? { ...p, client: v } : p; if (u) triggerAutoSave(u); return u })}
+                      onSelectClient={c => applyClientSelection(c, 'edit-project')}
+                      onCreateNew={typedName => openCreateClient('edit-project', typedName)}
+                      placeholder="e.g. Anya Bliss"
+                    />
+                  ) : <div style={{ fontSize: 13, color: '#C8C2BB' }}>{modalProject.client || '—'}</div>}
+                </div>
                 {[
-                  { label: 'Client', key: 'client' as const },
                   { label: 'Email', key: 'email' as const },
                   { label: modalProject.category === 'Property' ? 'Property address' : 'Shoot location', key: 'address' as const },
                 ].map(({ label, key }) => (
