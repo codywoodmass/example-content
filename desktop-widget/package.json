@@ -1,0 +1,27 @@
+{
+  "name": "ec-time-tracker-widget",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Floating always-on-top time tracker for the Example Content studio portal",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "dist:mac": "electron-builder --mac"
+  },
+  "devDependencies": {
+    "electron": "^33.2.1",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "co.nz.examplecontent.timetracker",
+    "productName": "EC Time Tracker",
+    "files": ["main.js", "preload.js", "assets/**/*"],
+    "directories": { "output": "release" },
+    "mac": {
+      "category": "public.app-category.productivity",
+      "icon": "assets/icon.png",
+      "identity": null,
+      "target": ["dir", "zip"]
+    }
+  }
+}

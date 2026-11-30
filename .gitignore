@@ -2,6 +2,8 @@
 
 # dependencies
 /node_modules
+/desktop-widget/node_modules
+/desktop-widget/release
 /.pnp
 .pnp.*
 .yarn/*
