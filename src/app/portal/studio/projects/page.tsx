@@ -1968,33 +1968,6 @@ function ProjectsPageInner() {
               </div>
             </div>
             <div style={{ padding: 24 }}>
-              <div style={{ marginBottom: 24 }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 12 }}>
-                  {STAGES.map((stage, idx) => {
-                    const stageIdx = STAGES.indexOf(modalProject.stage)
-                    const isDone = idx < stageIdx; const isCurrent = idx === stageIdx
-                    return (
-                      <div key={stage} onClick={() => moveProject(modalProject.id, stage)} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 5, cursor: 'pointer', flex: 1 }}>
-                        <div style={{ width: 26, height: 26, borderRadius: '50%', background: isDone ? 'rgba(100,200,130,0.15)' : isCurrent ? 'rgba(200,194,187,0.08)' : 'transparent', border: `1.5px solid ${isDone ? 'rgba(100,200,130,0.5)' : isCurrent ? STAGE_COLORS[stage].color : 'rgba(200,194,187,0.15)'}`, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 10, color: isDone ? 'rgba(100,200,130,0.8)' : isCurrent ? STAGE_COLORS[stage].color : 'rgba(200,194,187,0.2)' }}>{isDone ? '✓' : idx+1}</div>
-                        <span style={{ fontSize: 9, color: isCurrent ? '#C8C2BB' : 'rgba(200,194,187,0.3)', textAlign: 'center', lineHeight: 1.3 }}>{stageLabel(stage)}</span>
-                      </div>
-                    )
-                  })}
-                </div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 6 }}>
-                  <span style={{ fontSize: 10, letterSpacing: '0.12em', textTransform: 'uppercase', color: 'rgba(200,194,187,0.35)' }}>Progress</span>
-                  <span style={{ fontSize: 12, fontWeight: 500, color: '#C8C2BB' }}>{modalProject.progress}%</span>
-                </div>
-                <input type="range" min="0" max="100" value={modalProject.progress} onChange={e => {
-                  const val = parseInt(e.target.value)
-                  const stage = stageForProgress(val)
-                  setModalProject(p => {
-                    const u = p ? { ...p, progress: val, stage } : p
-                    if (u) triggerAutoSave(u)
-                    return u
-                  })
-                }} style={{ width: '100%', accentColor: '#C8C2BB', cursor: 'pointer' }} />
-              </div>
               {previewAttachment && (() => {
                 const ext = previewAttachment.name.split('.').pop()?.toLowerCase() || ''
                 const isImg = ['jpg', 'jpeg', 'png', 'gif', 'webp', 'heic'].includes(ext)
@@ -2025,7 +1998,7 @@ function ProjectsPageInner() {
                 )
               })()}
               <div style={{ display: 'flex', gap: 4, marginBottom: 20, borderBottom: '0.5px solid rgba(200,194,187,0.09)' }}>
-                {[{ id: 'overview', label: 'Job' }, { id: 'brief', label: 'Brief' }, { id: 'internal', label: 'Internal/Time tracking' }].map(tab => {
+                {[{ id: 'overview', label: 'Job' }, { id: 'brief', label: 'Brief' }, { id: 'internal', label: 'Time tracking' }].map(tab => {
                   const isTrackingThis = tab.id === 'internal' && tracker.timers.some(t => t.project_id === modalProject.id)
                   const activeColor = isTrackingThis ? 'rgba(210,90,90,0.9)' : '#C8C2BB'
                   return (
@@ -2192,43 +2165,6 @@ function ProjectsPageInner() {
                   </div>
                 </div>
               )}
-              {projectFeedback.filter(f => f.source !== 'studio').length > 0 && (
-                <div style={{ marginBottom: 20 }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
-                    <div style={{ fontSize: 9, letterSpacing: '0.14em', textTransform: 'uppercase', color: 'rgba(200,194,187,0.35)' }}>Client feedback</div>
-                    <span style={{ fontSize: 10, color: 'rgba(200,194,187,0.3)' }}>{projectFeedback.filter(f => f.source !== 'studio' && f.status !== 'resolved').length} pending</span>
-                  </div>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                    {groupFeedback(projectFeedback.filter(f => f.source !== 'studio')).map(group => {
-                      const first = group[0]
-                      const allResolved = group.every((f: any) => f.status === 'resolved')
-                      const pendingIds = group.filter((f: any) => f.status !== 'resolved').map((f: any) => f.id)
-                      return (
-                        <div key={`${first.file_id}|${first.client_email}|${first.created_at}`} style={{ background: allResolved ? 'rgba(200,194,187,0.03)' : 'rgba(210,175,80,0.05)', border: `0.5px solid ${allResolved ? 'rgba(200,194,187,0.08)' : 'rgba(210,175,80,0.2)'}`, borderRadius: 5, padding: '10px 12px' }}>
-                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-                            <div style={{ fontSize: 11, fontWeight: 500, color: '#C8C2BB' }}>
-                              {first.client_name || first.client_email} · <span style={{ color: 'rgba(200,194,187,0.4)', fontWeight: 400 }}>{first.file_name}{group.length > 1 ? ` · Change request — ${group.length} items` : ` @ ${formatFeedbackTimestamp(first.timestamp_seconds)}`}</span>
-                            </div>
-                            {allResolved ? (
-                              <span style={{ fontSize: 9, letterSpacing: '0.06em', textTransform: 'uppercase', color: 'rgba(100,200,130,0.8)' }}>✓ Resolved</span>
-                            ) : (
-                              <button onClick={() => resolveFeedbackGroup(pendingIds)} style={{ fontSize: 9, letterSpacing: '0.06em', textTransform: 'uppercase', padding: '3px 8px', borderRadius: 3, border: '0.5px solid rgba(210,175,80,0.3)', color: 'rgba(210,175,80,0.9)', background: 'transparent', cursor: 'pointer', fontFamily: 'inherit' }}>{group.length > 1 ? 'Mark all resolved' : 'Mark resolved'}</button>
-                            )}
-                          </div>
-                          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                            {group.map((fb: any) => (
-                              <div key={fb.id} style={{ display: 'flex', gap: 10, alignItems: 'flex-start', opacity: fb.status === 'resolved' ? 0.5 : 1 }}>
-                                {group.length > 1 && <span style={{ fontSize: 10, fontWeight: 700, color: '#C8C2BB', background: 'rgba(200,194,187,0.08)', borderRadius: 3, padding: '2px 6px', flexShrink: 0 }}>{formatFeedbackTimestamp(fb.timestamp_seconds)}</span>}
-                                <div style={{ fontSize: 12, color: 'rgba(200,194,187,0.7)', lineHeight: 1.5 }}>{fb.message}</div>
-                              </div>
-                            ))}
-                          </div>
-                        </div>
-                      )
-                    })}
-                  </div>
-                </div>
-              )}
               <div style={{ marginBottom: 20 }}>
                 {parseLabeledNotes(modalProject.general_notes).length > 1 && (
                   <div style={{ marginBottom: 14 }}>
@@ -2242,10 +2178,8 @@ function ProjectsPageInner() {
                   <div style={{ fontSize: 10, color: 'rgba(200,194,187,0.3)', marginTop: 5 }}>Starts as a copy of the client brief above — edit freely for your own ongoing notes, it won't change what's shown as the original brief.</div>
                 </div>
               </div>
-              </>
-              )}
-              {modalTab === 'internal' && (
-                <div>
+              <div style={{ height: 1, background: 'rgba(200,194,187,0.07)', margin: '4px 0 20px' }} />
+              <div>
                   {projectFeedback.filter(f => f.source !== 'studio').length > 0 && (
                     <div style={{ marginBottom: 20 }}>
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
@@ -2320,7 +2254,8 @@ function ProjectsPageInner() {
                     <div style={{ fontSize: 9, letterSpacing: '0.14em', textTransform: 'uppercase', color: 'rgba(200,194,187,0.35)', marginBottom: 6 }}>Editor notes</div>
                     <textarea value={modalProject.editor_notes || ''} onChange={e => setModalProject(p => { const u = p ? { ...p, editor_notes: e.target.value } : p; if (u) triggerAutoSave(u); return u })} style={{ width: '100%', background: 'rgba(100,150,220,0.03)', border: '0.5px solid rgba(100,150,220,0.12)', borderRadius: 4, padding: '10px 12px', fontSize: 12, color: '#C8C2BB', fontFamily: 'inherit', outline: 'none', lineHeight: 1.7, resize: 'vertical' as const, minHeight: 80 }} placeholder="Editor notes..." />
                   </div>
-                </div>
+              </div>
+              </>
               )}
               {modalTab === 'brief' && (
                 <div style={{ marginBottom: 20 }}>
