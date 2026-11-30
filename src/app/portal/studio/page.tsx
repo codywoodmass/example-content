@@ -876,10 +876,9 @@ export default function StudioPortal() {
         return { ...p, _driveActivity: '' }
       }
     }))
-    // "Recent" shouldn't stretch back a month just to fill out 20 rows — cut
-    // off at 14 days (same window used for Upcoming Shoots) so this only ever
-    // shows deliveries that are actually recent, even if that's fewer than 20.
-    const cutoff = new Date(Date.now() - 14 * 24 * 60 * 60 * 1000).toISOString()
+    // Cut off at 30 days so this only ever shows deliveries that are
+    // actually recent, even if that's fewer than 20.
+    const cutoff = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString()
     const withContent = withActivity.filter(p => p._driveActivity && p._driveActivity >= cutoff)
     withContent.sort((a, b) => (b._driveActivity || '').localeCompare(a._driveActivity || ''))
     setRecentDeliveries(withContent.slice(0, 20))
@@ -1728,91 +1727,8 @@ export default function StudioPortal() {
                       })}
                     </div>
                   </div>
-
-                {/* WEATHER — precipitation, wind and temp for the week ahead, Auckland + Waikato */}
-                {(() => {
-                  const WEATHER_ICONS: Record<number, string> = { 0: '☀️', 1: '🌤️', 2: '⛅', 3: '☁️', 45: '🌫️', 48: '🌫️', 51: '🌦️', 53: '🌦️', 55: '🌦️', 61: '🌧️', 63: '🌧️', 65: '🌧️', 71: '🌨️', 73: '🌨️', 75: '🌨️', 80: '🌧️', 81: '🌧️', 82: '🌧️', 95: '⛈️', 96: '⛈️', 99: '⛈️' }
-                  const weatherIcon = (code: number) => WEATHER_ICONS[code] ?? '🌡️'
-                  const today = new Date(); today.setHours(0, 0, 0, 0)
-                  const dow = today.getDay() === 0 ? 6 : today.getDay() - 1
-                  const monday = new Date(today); monday.setDate(today.getDate() - dow + weekOffset * 7)
-                  const days = Array.from({ length: 7 }, (_, i) => { const d = new Date(monday); d.setDate(monday.getDate() + i); return d })
-                  const hasAnyData = days.some(d => weatherByDate[localDateKey(d)])
-                  const CARD_W = 118
-
-                  const Thermo = ({ color }: { color: string }) => (
-                    <svg width="9" height="15" viewBox="0 0 9 15" style={{ flexShrink: 0 }}>
-                      <rect x="3" y="1" width="3" height="8" rx="1.5" fill="none" stroke={color} strokeWidth="1" />
-                      <circle cx="4.5" cy="11.5" r="2.5" fill={color} />
-                      <rect x="3.5" y="4" width="2" height="6" fill={color} />
-                    </svg>
-                  )
-
-                  const RegionCards = ({ pick }: { pick: (w: any) => any }) => (
-                    <div style={{ display: 'flex', gap: 8, minWidth: CARD_W * 7 + 6 * 8 }}>
-                      {days.map(d => {
-                        const key = localDateKey(d)
-                        const w = pick(weatherByDate[key])
-                        const isToday = key === localDateKey(today)
-                        const dayLabel = isToday ? 'Today' : d.toLocaleDateString('en-NZ', { weekday: 'short' })
-                        return (
-                          <div key={key} style={{ flex: `0 0 ${CARD_W}px`, textAlign: 'center', padding: '12px 8px', borderRadius: 8, background: isToday ? 'rgba(100,150,220,0.12)' : 'rgba(200,194,187,0.03)', border: '0.5px solid ' + (isToday ? 'rgba(100,150,220,0.3)' : 'rgba(200,194,187,0.07)') }}>
-                            <div style={{ fontSize: 10, fontWeight: 700, letterSpacing: '0.08em', textTransform: 'uppercase', color: isToday ? 'rgba(130,170,230,0.95)' : 'rgba(200,194,187,0.6)' }}>{dayLabel}</div>
-                            <div style={{ fontSize: 9, color: 'rgba(200,194,187,0.3)', marginBottom: 8 }}>{d.getDate()} {d.toLocaleDateString('en-NZ', { month: 'short' }).toUpperCase()}</div>
-                            {w ? (
-                              <>
-                                <div style={{ fontSize: 26, marginBottom: 8, lineHeight: 1 }}>{weatherIcon(w.code)}</div>
-                                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6, marginBottom: 4 }}>
-                                  <Thermo color="rgba(220,90,90,0.9)" />
-                                  <span style={{ fontSize: 13, color: '#C8C2BB', fontWeight: 500 }}>{Math.round(w.max)}°</span>
-                                </div>
-                                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6, marginBottom: 8 }}>
-                                  <Thermo color="rgba(100,150,220,0.9)" />
-                                  <span style={{ fontSize: 13, color: 'rgba(200,194,187,0.65)', fontWeight: 500 }}>{Math.round(w.min)}°</span>
-                                </div>
-                                <div style={{ fontSize: 9.5, color: w.rain >= 50 ? 'rgba(100,150,220,0.85)' : 'rgba(200,194,187,0.3)' }}>💧 {w.rain}% · 💨 {Math.round(w.wind)}</div>
-                              </>
-                            ) : (
-                              <div style={{ fontSize: 10, color: 'rgba(200,194,187,0.15)', padding: '28px 0' }}>—</div>
-                            )}
-                          </div>
-                        )
-                      })}
-                    </div>
-                  )
-
-                  return (
-                    <div style={{ marginBottom: 28 }}>
-                      <div style={{ fontSize: 10, letterSpacing: '0.16em', textTransform: 'uppercase', color: 'rgba(200,194,187,0.28)', marginBottom: 10 }}>Weather — week ahead</div>
-                      <div style={{ position: 'relative' }}>
-                        <div style={{ background: '#1A1F28', border: '0.5px solid rgba(200,194,187,0.09)', borderRadius: 7, padding: 14, overflowX: 'auto' }}>
-                          {!hasAnyData ? (
-                            <div style={{ padding: '6px 0', fontSize: 12, color: 'rgba(200,194,187,0.25)', textAlign: 'center' }}>Forecast unavailable for this week</div>
-                          ) : (
-                            <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
-                              <div>
-                                <div style={{ fontSize: 10, color: 'rgba(200,194,187,0.5)', marginBottom: 8 }}>Auckland</div>
-                                <RegionCards pick={(w: any) => w?.akl} />
-                              </div>
-                              <div>
-                                <div style={{ fontSize: 10, color: 'rgba(200,194,187,0.5)', marginBottom: 8 }}>Waikato</div>
-                                <RegionCards pick={(w: any) => w?.wko} />
-                              </div>
-                            </div>
-                          )}
-                        </div>
-                        {hasAnyData && (
-                          <div style={{ position: 'absolute', top: 1, right: 1, bottom: 1, width: 40, pointerEvents: 'none', borderRadius: '0 7px 7px 0', background: 'linear-gradient(90deg, transparent, #1A1F28 65%)', display: 'flex', alignItems: 'center', justifyContent: 'flex-end', paddingRight: 6 }}>
-                            <span style={{ fontSize: 13, color: 'rgba(200,194,187,0.45)' }}>→</span>
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  )
-                })()}
                 </div>
               </div>
-
             </div>
           </div>
         )}
