@@ -49,7 +49,15 @@ export default function TimeTrackerWidget() {
     supabase.from('projects1').select('id, client, address, title, archived, stage').then(({ data }) => {
       const options = (data || [])
         .filter(p => !p.archived && TRACKABLE_STAGES.includes(p.stage))
-        .map(p => ({ id: p.id, label: p.client || p.title || p.address || 'Untitled project' }))
+        .map(p => {
+          const client = p.client || 'Unknown client'
+          // Same client can have more than one active job at once (seen live:
+          // two "Anya Bliss" / two "Lifefitness" entries) — the client name
+          // alone can't tell those apart, so always pair it with the job's
+          // own address/title.
+          const job = p.address || p.title
+          return { id: p.id, label: job ? `${client} — ${job}` : client }
+        })
         .sort((a, b) => a.label.localeCompare(b.label))
       setProjects(options)
     })
