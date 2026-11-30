@@ -150,8 +150,12 @@ export default function TimeTrackerWidget() {
           // Same client can have more than one active job at once (seen live:
           // two "Anya Bliss" / two "Lifefitness" entries) — the client name
           // alone can't tell those apart, so always pair it with the job's
-          // own address/title.
-          const job = p.address || p.title
+          // own title/address. `title` first, matching every other project
+          // list in the portal (Projects page rows, etc.) — it's the field
+          // studio staff actually keep current; `address` is the literal
+          // street address and can go stale (seen live: a project's address
+          // still said an old suburb after the job itself had moved).
+          const job = p.title || p.address
           return { id: p.id, label: job ? `${client} — ${job}` : client }
         })
         .sort((a, b) => a.label.localeCompare(b.label))
