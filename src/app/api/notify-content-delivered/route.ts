@@ -6,7 +6,7 @@ import { renderEmail } from '@/lib/emailTemplate'
 const supabase = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!)
 
 export async function POST(req: NextRequest) {
-  const { projectId, projectTitle, clientName, clientEmail, createdByEmail } = await req.json()
+  const { projectId, projectTitle, clientName, clientEmail, createdByEmail, isRedelivery } = await req.json()
 
   if (!clientEmail) {
     return NextResponse.json({ error: 'Missing clientEmail' }, { status: 400 })
@@ -36,8 +36,10 @@ export async function POST(req: NextRequest) {
       await supabase.from('notifications').insert([{
         user_email: clientEmail,
         type: 'content_delivered',
-        title: 'Your content is ready',
-        message: `Your content for ${title} has been delivered. Click to view your files.`,
+        title: isRedelivery ? 'Your content has been updated' : 'Your content is ready',
+        message: isRedelivery
+          ? `We've made changes to your content for ${title}. Click to view the update.`
+          : `Your content for ${title} has been delivered. Click to view your files.`,
         project_id: projectId || null,
         read: false,
       }])
@@ -52,9 +54,13 @@ export async function POST(req: NextRequest) {
   }
 
   const signupUrl = new URL(`/signup?email=${encodeURIComponent(emailTarget)}`, req.nextUrl.origin).toString()
-  const viewCopy = hasAccount
-    ? 'Your content for <strong style="color:#111111;">' + title + '</strong> has been delivered and is ready to view in your portal.'
-    : 'Your content for <strong style="color:#111111;">' + title + '</strong> has been delivered. Click below to view, preview and download your files — no account needed.'
+  const viewCopy = isRedelivery
+    ? (hasAccount
+        ? 'We\'ve made changes to your content for <strong style="color:#111111;">' + title + '</strong> — the update is ready to view in your portal.'
+        : 'We\'ve made changes to your content for <strong style="color:#111111;">' + title + '</strong>. Click below to view, preview and download the update — no account needed.')
+    : (hasAccount
+        ? 'Your content for <strong style="color:#111111;">' + title + '</strong> has been delivered and is ready to view in your portal.'
+        : 'Your content for <strong style="color:#111111;">' + title + '</strong> has been delivered. Click below to view, preview and download your files — no account needed.')
 
   try {
     const res = await fetch('https://api.resend.com/emails', {
@@ -63,9 +69,9 @@ export async function POST(req: NextRequest) {
       body: JSON.stringify({
         from: process.env.RESEND_FROM_EMAIL || 'Example Content <onboarding@resend.dev>',
         to: emailTarget,
-        subject: `Your content is ready — ${title}`,
+        subject: isRedelivery ? `Updated content is ready — ${title}` : `Your content is ready — ${title}`,
         html: renderEmail({
-          heading: 'Your content<br/>is ready.',
+          heading: isRedelivery ? 'Your updates<br/>are ready.' : 'Your content<br/>is ready.',
           intro: `Hi ${clientName || 'there'},`,
           bodyHtml: `<p style="margin:0;">${viewCopy}</p>`,
           cta: { label: 'View your content', url: viewUrl },

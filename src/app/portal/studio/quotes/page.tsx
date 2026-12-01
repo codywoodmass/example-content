@@ -2,6 +2,7 @@
 import StudioSidebar from '../StudioSidebar'
 import { supabase } from '@/lib/supabase'
 import { notify, confirmDialog, ToastHost, ConfirmHost } from '@/lib/notify'
+import { logProjectEvent } from '@/lib/projectHistory'
 import React, { useState, useEffect, useRef } from 'react'
 
 // A quote is a single A4 business document, not a creative pitch deck — one
@@ -259,6 +260,8 @@ export default function QuotePage() {
       if (error) { notify('Could not create the linked project: ' + error.message, 'error'); return }
       projId = proj.id
       setQuoteProjectId(proj.id)
+      const { data: { user } } = await supabase.auth.getUser()
+      await logProjectEvent(proj.id, 'created', 'Project created from quote', user?.email || null)
     }
     await supabase.from('quotes1').update({ status: 'sent', project_id: projId }).eq('id', quoteId)
     setQuoteStatus('sent')
@@ -296,6 +299,8 @@ export default function QuotePage() {
       if (error) { notify('Could not create project: ' + error.message, 'error'); return }
       projId = proj.id
       setQuoteProjectId(proj.id)
+      const { data: { user } } = await supabase.auth.getUser()
+      await logProjectEvent(proj.id, 'created', 'Project created from accepted quote', user?.email || null)
     }
     if (quoteId) await supabase.from('quotes1').update({ status: 'approved', project_id: projId }).eq('id', quoteId)
     setQuoteStatus('approved')

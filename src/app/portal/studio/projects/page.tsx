@@ -14,6 +14,7 @@ import { useTimeTracking, elapsedLabel } from '@/lib/timeTracking'
 import TimeTrackerBar from '@/components/studio/TimeTrackerBar'
 import { PACKAGE_ESTIMATES } from '@/lib/packageEstimates'
 import { fuzzySearch } from '@/lib/fuzzySearch'
+import { logProjectFieldChanges, logProjectEvent } from '@/lib/projectHistory'
 
 function formatDate(dateStr: string | null | undefined): string {
   if (!dateStr) return '—'
@@ -286,7 +287,7 @@ function ProjectsPageInner() {
   const modalProjectRef = useRef<Project | null>(null)
   useEffect(() => { modalProjectRef.current = modalProject }, [modalProject])
   const [modalEditing, setModalEditing] = useState(false)
-  const [modalTab, setModalTab] = useState<'overview' | 'brief' | 'internal'>('overview')
+  const [modalTab, setModalTab] = useState<'overview' | 'brief' | 'internal' | 'history'>('overview')
   useEffect(() => { setModalTab('overview') }, [modalProject?.id])
   const [modalSaving, setModalSaving] = useState(false)
   const [modalSaved, setModalSaved] = useState(false)
@@ -571,7 +572,18 @@ function ProjectsPageInner() {
 
   const [modalFullscreen, setModalFullscreen] = useState(false)
   const [projectFeedback, setProjectFeedback] = useState<any[]>([])
+  const [projectHistory, setProjectHistory] = useState<any[]>([])
   const tracker = useTimeTracking()
+
+  const reloadProjectHistory = useCallback((projectId: string) => {
+    supabase.from('project_history').select('*').eq('project_id', projectId).order('created_at', { ascending: false })
+      .then(({ data }) => setProjectHistory(data || []))
+  }, [])
+
+  useEffect(() => {
+    if (!modalProject?.id) { setProjectHistory([]); return }
+    reloadProjectHistory(modalProject.id)
+  }, [modalProject?.id, reloadProjectHistory])
 
   useEffect(() => {
     if (!modalProject?.id) { setProjectFeedback([]); return }
@@ -1021,6 +1033,7 @@ function ProjectsPageInner() {
   async function saveModalProject() {
     if (!modalProject) return
     setModalSaving(true)
+    const before = projects.find(p => p.id === modalProject.id)
     const { error } = await supabase.from('projects1').update({
       title: modalProject.title,
       client: modalProject.client,
@@ -1038,6 +1051,8 @@ function ProjectsPageInner() {
       amount: modalProject.amount === null || (modalProject.amount as any) === '' ? null : modalProject.amount,
     }).eq('id', modalProject.id)
     if (!error) {
+      await logProjectFieldChanges(modalProject.id, before, modalProject, studioEmail)
+      reloadProjectHistory(modalProject.id)
       setProjects(p => p.map(proj => proj.id === modalProject.id ? { ...proj, ...modalProject } : proj))
       setModalSaved(true)
       setTimeout(() => setModalSaved(false), 2000)
@@ -1090,6 +1105,7 @@ function ProjectsPageInner() {
       progress: 95,
       [timestampField]: now,
     }).eq('id', project.id)
+    await logProjectEvent(project.id, 'milestone', timestampField === 'delivered_at' ? 'Marked as delivered' : 'Redelivered to client', studioEmail)
 
     // Notify the client — in-portal notification + email, both handled server-side
     try {
@@ -1102,8 +1118,10 @@ function ProjectsPageInner() {
           clientName: project.client,
           clientEmail: project.email,
           createdByEmail: project.created_by_email,
+          isRedelivery: timestampField === 'redelivered_at',
         }),
       })
+      await logProjectEvent(project.id, 'email', timestampField === 'redelivered_at' ? `Update notification emailed to ${project.email}` : `Delivery notification emailed to ${project.email}`, studioEmail)
     } catch (e) { console.error('notify-content-delivered error:', e) }
 
     // A redelivery is the studio's own signal that requested changes have been
@@ -1115,6 +1133,7 @@ function ProjectsPageInner() {
     // Update local state
     setModalProject(p => p ? { ...p, stage: 'Awaiting Confirmation', progress: 95, [timestampField]: now } : p)
     setProjects(p => p.map(proj => proj.id === project.id ? { ...proj, stage: 'Awaiting Confirmation', progress: 95, [timestampField]: now } : proj))
+    reloadProjectHistory(project.id)
     setModalSaved(true)
     setTimeout(() => setModalSaved(false), 2000)
   }
@@ -1124,6 +1143,8 @@ function ProjectsPageInner() {
   // invoice", separate from the client having received the delivery.
   async function markProjectCompleted(project: Project) {
     await supabase.from('projects1').update({ stage: 'Completed', progress: 100 }).eq('id', project.id)
+    await logProjectEvent(project.id, 'milestone', 'Marked as completed', studioEmail)
+    reloadProjectHistory(project.id)
     setModalProject(p => p ? { ...p, stage: 'Completed', progress: 100 } : p)
     setProjects(p => p.map(proj => proj.id === project.id ? { ...proj, stage: 'Completed', progress: 100 } : proj))
     setModalSaved(true)
@@ -1321,6 +1342,9 @@ function ProjectsPageInner() {
       })
       const emailData = await emailRes.json()
       notify(emailData.emailSent ? 'Client notified of the new time' : 'Calendar updated, but the email failed to send — check Resend is configured', emailData.emailSent ? 'success' : 'error')
+      await logProjectEvent(project.id, 'milestone', `Shoot rescheduled to ${new Date(project.shoot_date + 'T12:00:00').toLocaleDateString('en-NZ', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })} at ${formatTime12(project.shoot_window_start)}`, studioEmail)
+      if (emailData.emailSent) await logProjectEvent(project.id, 'email', `Reschedule notification emailed to ${project.email}`, studioEmail)
+      reloadProjectHistory(project.id)
       setNotifyTimeModalProject(null)
     } finally {
       setSendingTimeNotif(false)
@@ -1525,6 +1549,7 @@ function ProjectsPageInner() {
           category: newForm.category,
         }], { onConflict: 'email', ignoreDuplicates: false })
       }
+      await logProjectEvent(data.id, 'created', 'Project created', studioEmail)
       setProjects(p => [data, ...p])
       setShowNewModal(false)
       setNewForm({ title: '', client: '', contact: '', email: '', category: 'Property', stage: 'Enquiry', brief_due: '', shoot_window_start: '', shoot_window_end: '', shoot_date: '', draft_due: '', delivery_due: '', address: '', reference_url: '', supplied_info: '', shoot_package: '', custom_package_name: '', custom_price: '' })
@@ -2073,7 +2098,7 @@ function ProjectsPageInner() {
                 )
               })()}
               <div style={{ display: 'flex', gap: 4, marginBottom: 20, borderBottom: '0.5px solid rgba(200,194,187,0.09)' }}>
-                {[{ id: 'overview', label: 'Job' }, { id: 'brief', label: 'Brief' }, { id: 'internal', label: 'Time tracking' }].map(tab => {
+                {[{ id: 'overview', label: 'Job' }, { id: 'brief', label: 'Brief' }, { id: 'internal', label: 'Time tracking' }, { id: 'history', label: 'History' }].map(tab => {
                   const isTrackingThis = tab.id === 'internal' && tracker.timers.some(t => t.project_id === modalProject.id)
                   const activeColor = isTrackingThis ? 'rgba(210,90,90,0.9)' : '#C8C2BB'
                   return (
@@ -2696,6 +2721,61 @@ function ProjectsPageInner() {
                             <button onClick={() => deleteTimeEntry(t.id)} style={{ fontSize: 14, color: 'rgba(200,194,187,0.25)', background: 'transparent', border: 'none', cursor: 'pointer', lineHeight: 1 }}>×</button>
                           </div>
                         ))}
+                      </div>
+                    )}
+                  </div>
+                )
+              })()}
+              {modalTab === 'history' && (() => {
+                type HistoryRow = { ts: number; type: string; label: string; actor?: string | null; dateOnly?: boolean }
+                const rows: HistoryRow[] = []
+                projectHistory.forEach(h => rows.push({ ts: new Date(h.created_at).getTime(), type: h.event_type, label: h.description, actor: h.actor }))
+                timeEntries.forEach(t => rows.push({ ts: new Date(t.entry_date + 'T12:00:00').getTime(), type: 'time', label: `${t.hours}h logged (${t.phase})${t.note ? ' — ' + t.note : ''}`, actor: t.person, dateOnly: true }))
+                projectFeedback.forEach(f => rows.push({ ts: new Date(f.created_at).getTime(), type: f.source === 'studio' ? 'note' : 'feedback', label: f.message, actor: f.source === 'studio' ? (f.assigned_to ? `Studio, for ${f.assigned_to}` : 'Studio') : (f.client_name || 'Client') }))
+                // Older projects predate this log — fall back to the row's own
+                // created_at/shoot_date so the timeline still has a starting
+                // point instead of looking empty.
+                if (!rows.some(r => r.type === 'created') && (modalProject as any).created_at) {
+                  rows.push({ ts: new Date((modalProject as any).created_at).getTime(), type: 'created', label: 'Project created', actor: null })
+                }
+                if (modalProject.shoot_date) {
+                  rows.push({ ts: new Date(modalProject.shoot_date + 'T12:00:00').getTime(), type: 'shoot', label: `Shoot date: ${new Date(modalProject.shoot_date + 'T12:00:00').toLocaleDateString('en-NZ', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}`, actor: null, dateOnly: true })
+                }
+                rows.sort((a, b) => b.ts - a.ts)
+                const TYPE_META: Record<string, { icon: string; color: string }> = {
+                  created: { icon: '✦', color: 'rgba(100,200,130,0.9)' },
+                  updated: { icon: '✎', color: 'rgba(100,150,220,0.9)' },
+                  milestone: { icon: '◆', color: 'rgba(210,175,80,0.9)' },
+                  shoot: { icon: '◆', color: 'rgba(210,175,80,0.9)' },
+                  email: { icon: '✉', color: 'rgba(160,100,220,0.9)' },
+                  time: { icon: '⏱', color: 'rgba(200,194,187,0.55)' },
+                  feedback: { icon: '💬', color: 'rgba(220,120,60,0.9)' },
+                  note: { icon: '📝', color: 'rgba(200,194,187,0.5)' },
+                }
+                return (
+                  <div style={{ marginBottom: 20 }}>
+                    <div style={{ height: 1, background: 'rgba(200,194,187,0.07)', margin: '4px 0 20px' }} />
+                    {rows.length === 0 ? (
+                      <div style={{ padding: '20px 14px', textAlign: 'center', fontSize: 12, color: 'rgba(200,194,187,0.25)' }}>No history yet</div>
+                    ) : (
+                      <div style={{ background: 'rgba(200,194,187,0.02)', border: '0.5px solid rgba(200,194,187,0.08)', borderRadius: 6, overflow: 'hidden' }}>
+                        {rows.map((r, i) => {
+                          const meta = TYPE_META[r.type] || TYPE_META.note
+                          return (
+                            <div key={i} style={{ display: 'flex', gap: 12, padding: '10px 14px', borderBottom: i < rows.length - 1 ? '0.5px solid rgba(200,194,187,0.06)' : 'none' }}>
+                              <span style={{ fontSize: 13, color: meta.color, width: 16, flexShrink: 0, textAlign: 'center' }}>{meta.icon}</span>
+                              <div style={{ flex: 1, minWidth: 0 }}>
+                                <div style={{ fontSize: 12, color: '#C8C2BB', lineHeight: 1.5 }}>{r.label}</div>
+                                <div style={{ fontSize: 10, color: 'rgba(200,194,187,0.35)', marginTop: 3 }}>
+                                  {r.dateOnly
+                                    ? new Date(r.ts).toLocaleDateString('en-NZ', { day: 'numeric', month: 'short', year: 'numeric' })
+                                    : new Date(r.ts).toLocaleString('en-NZ', { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' })}
+                                  {r.actor ? ` · ${r.actor}` : ''}
+                                </div>
+                              </div>
+                            </div>
+                          )
+                        })}
                       </div>
                     )}
                   </div>

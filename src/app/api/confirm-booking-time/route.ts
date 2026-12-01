@@ -51,6 +51,12 @@ export async function POST(req: NextRequest) {
   if (projectError || !project) return NextResponse.json({ error: projectError?.message || 'Project creation failed' }, { status: 500 })
 
   await admin.from('bookings1').update({ status: 'confirmed', project_id: project.id }).eq('id', bookingId)
+  await admin.from('project_history').insert({
+    project_id: project.id,
+    event_type: 'created',
+    description: `Project created — ${booking.client_name || booking.client_email || 'client'} confirmed the proposed shoot time`,
+    actor: booking.client_name || booking.client_email || 'Client',
+  })
 
   const dateLabel = booking.proposed_date ? new Date(`${booking.proposed_date}T12:00:00`).toLocaleDateString('en-NZ', { weekday: 'long', day: 'numeric', month: 'long' }) : null
   const timeLabel = booking.proposed_start_time ? formatTime12(booking.proposed_start_time) : null

@@ -45,6 +45,12 @@ export async function POST(req: NextRequest) {
       shoot_window_start: start.time,
       shoot_window_end: end.time,
     }).eq('id', project.id)
+    await admin.from('project_history').insert({
+      project_id: project.id,
+      event_type: 'milestone',
+      description: `Shoot time changed on Google Calendar to ${start.date} at ${start.time}`,
+      actor: 'Google Calendar sync',
+    })
   }
 
   return NextResponse.json({ ok: true })

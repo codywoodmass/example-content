@@ -14,6 +14,7 @@ import { useTimeTracking, mondayOf } from '@/lib/timeTracking'
 import TimeTrackerBar from '@/components/studio/TimeTrackerBar'
 import RingProgress from '@/components/studio/RingProgress'
 import { parseLabeledNotes } from '@/lib/parseNotes'
+import { logProjectFieldChanges, logProjectEvent } from '@/lib/projectHistory'
 
 // thumbnailLink comes back on every file from the folder listing these
 // components already fetch — passing it through lets /api/drive skip its
@@ -749,6 +750,7 @@ export default function StudioPortal() {
   async function saveModalProject() {
     if (!modalProject) return
     setModalSaving(true)
+    const before = dashProjects.find(p => p.id === modalProject.id)
     const { error } = await supabase.from('projects1').update({
       title: modalProject.title, client: modalProject.client, email: modalProject.email,
       category: modalProject.category, address: modalProject.address, stage: modalProject.stage,
@@ -757,6 +759,7 @@ export default function StudioPortal() {
       progress: modalProject.progress,
     }).eq('id', modalProject.id)
     if (!error) {
+      await logProjectFieldChanges(modalProject.id, before, modalProject, user?.email || null)
       setDashProjects(p => p.map(proj => proj.id === modalProject.id ? { ...proj, ...modalProject } : proj))
       setModalSaved(true)
       setModalEditing(false)
@@ -1139,6 +1142,7 @@ export default function StudioPortal() {
       return null
     }
     if (data) {
+      await logProjectEvent(data.id, 'created', `Project created from ${booking.client_name || booking.client_email || 'client'}'s booking`, booking.client_name || booking.client_email || 'Client')
       const deliverables = []
       if (booking.shoot_package) deliverables.push({ id: '1', name: booking.shoot_package, done: false })
       if (booking.deliverables) deliverables.push({ id: '2', name: booking.deliverables, done: false })
@@ -1251,6 +1255,7 @@ export default function StudioPortal() {
             endTime: finalShootDate ? endTime : null,
           }),
         })
+        await logProjectEvent(data.id, 'email', `Booking confirmation emailed to ${booking.client_email}`, user?.email || null)
       } catch (e) { console.error('notify-booking-confirmed error:', e) }
     }
     loadBookings()
@@ -3185,6 +3190,7 @@ export default function StudioPortal() {
                         // used to skip the calendar entirely, so a reschedule here
                         // never showed up on the studio's calendar at all.
                         const crProject = dashProjects.find((p: any) => p.id === respondingToCR.project_id)
+                        await logProjectEvent(respondingToCR.project_id, 'milestone', `Shoot rescheduled to ${new Date(shootDate + 'T12:00:00').toLocaleDateString('en-NZ', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })} at ${formatTime12(startTime)}`, user?.email || null)
                         try {
                           const res = await fetch('/api/calendar', {
                             method: 'POST',
@@ -3225,7 +3231,10 @@ export default function StudioPortal() {
                       setScheduleModal(false); setEventLink(''); setMeetingMode(false)
                     } else {
                       const proj = await confirmBooking(selectedBooking)
-                      if (proj?.id && shootDate) { await supabase.from('projects1').update({ general_notes: (selectedBooking?.notes || '') + '\n\nShoot confirmed: ' + new Date(shootDate + 'T12:00:00').toLocaleDateString('en-NZ',{weekday:'long',day:'numeric',month:'long',year:'numeric'}) + ' at ' + formatTime12(startTime) }).eq('id', proj.id) }
+                      if (proj?.id && shootDate) {
+                        await supabase.from('projects1').update({ general_notes: (selectedBooking?.notes || '') + '\n\nShoot confirmed: ' + new Date(shootDate + 'T12:00:00').toLocaleDateString('en-NZ',{weekday:'long',day:'numeric',month:'long',year:'numeric'}) + ' at ' + formatTime12(startTime) }).eq('id', proj.id)
+                        await logProjectEvent(proj.id, 'milestone', `Shoot confirmed for ${new Date(shootDate + 'T12:00:00').toLocaleDateString('en-NZ', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })} at ${formatTime12(startTime)}`, user?.email || null)
+                      }
                       setScheduleModal(false); setEventLink('')
                       if (proj?.id) router.push('/portal/studio/projects/' + proj.id)
                     }

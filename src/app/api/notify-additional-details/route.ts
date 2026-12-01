@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { createClient } from '@supabase/supabase-js'
 import { renderEmail } from '@/lib/emailTemplate'
 
 // Fires when a client adds supplementary details/files to a pending or
@@ -7,6 +8,16 @@ import { renderEmail } from '@/lib/emailTemplate'
 // routed to them personally rather than left in the shared queue.
 export async function POST(req: NextRequest) {
   const { clientName, title, text, fileCount, projectId } = await req.json()
+
+  if (projectId && process.env.SUPABASE_SERVICE_ROLE_KEY) {
+    const admin = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY)
+    await admin.from('project_history').insert({
+      project_id: projectId,
+      event_type: 'note',
+      description: `${clientName || 'Client'} added more details${fileCount ? ` (${fileCount} file${fileCount > 1 ? 's' : ''})` : ''}${text ? `: ${text}` : ''}`,
+      actor: clientName || 'Client',
+    })
+  }
 
   const resendKey = process.env.RESEND_API_KEY
   if (!resendKey) {

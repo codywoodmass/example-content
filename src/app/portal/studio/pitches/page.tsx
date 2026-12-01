@@ -3,6 +3,7 @@ import StudioSidebar from '../StudioSidebar'
 import { supabase } from '@/lib/supabase'
 import { formatTime12 } from '@/lib/time'
 import { notify, confirmDialog, ToastHost, ConfirmHost } from '@/lib/notify'
+import { logProjectEvent } from '@/lib/projectHistory'
 import React, { useState, useEffect, useRef } from 'react'
 import { useRouter } from 'next/navigation'
 
@@ -349,6 +350,8 @@ export default function PitchDeckPage() {
     if (error) { notify('Could not create project: ' + error.message, 'error'); return }
     if (data) {
       if (briefId) await supabase.from('briefs').update({ project_id: data.id, status: 'approved' }).eq('id', briefId)
+      const { data: { user } } = await supabase.auth.getUser()
+      await logProjectEvent(data.id, 'created', 'Project created from brief', user?.email || null)
       notify('Project created successfully!', 'success')
     }
   }
