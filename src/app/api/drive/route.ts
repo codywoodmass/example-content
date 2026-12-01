@@ -15,12 +15,20 @@ export async function GET(req: NextRequest) {
   if (thumbId) {
     const size = searchParams.get('size') || '800'
     const apiKey = process.env.GOOGLE_DRIVE_API_KEY
-    const res = await fetch(`https://www.googleapis.com/drive/v3/files/${thumbId}?fields=thumbnailLink&key=${apiKey}`)
-    const data = await res.json()
-    if (data.thumbnailLink) {
-      const imgRes = await fetch(data.thumbnailLink.replace('=s220', `=s${size}`))
-      const buffer = await imgRes.arrayBuffer()
-      return new NextResponse(buffer, { headers: { 'Content-Type': 'image/jpeg', 'Cache-Control': 'public, max-age=3600' } })
+    // Callers that already have thumbnailLink (every folder listing fetches
+    // it for every file already) pass it as `link` so we can skip this
+    // metadata round-trip entirely — it was doubling the latency of every
+    // single image load, which is brutal when stepping through a lightbox.
+    const providedLink = searchParams.get('link')
+    let thumbnailLink = providedLink || null
+    if (!thumbnailLink) {
+      const res = await fetch(`https://www.googleapis.com/drive/v3/files/${thumbId}?fields=thumbnailLink&key=${apiKey}`)
+      const data = await res.json()
+      thumbnailLink = data.thumbnailLink || null
+    }
+    if (thumbnailLink) {
+      const imgRes = await fetch(thumbnailLink.replace('=s220', `=s${size}`))
+      return new NextResponse(imgRes.body, { headers: { 'Content-Type': imgRes.headers.get('content-type') || 'image/jpeg', 'Cache-Control': 'public, max-age=3600' } })
     }
     return new NextResponse(null, { status: 404 })
   }

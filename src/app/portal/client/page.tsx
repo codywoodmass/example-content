@@ -118,6 +118,13 @@ function IconPlay({ size = 14, color, style }: IconProps) {
   )
 }
 
+// thumbnailLink comes back on every file from the folder listing these
+// components already fetch — passing it through lets /api/drive skip its
+// own lookup round-trip, which was the main reason stepping through a
+// photo's full preview felt slow (every "next" paid for two sequential
+// fetches to Google instead of one).
+const thumbSrc = (f: any, size?: number) => `/api/drive?thumb=${f.id}${size ? `&size=${size}` : ''}${f.thumbnailLink ? `&link=${encodeURIComponent(f.thumbnailLink)}` : ''}`
+
 // Dashboard "Recent deliveries" card — matches the hover-preview feel of the
 // portfolio site's Work page cards: a static thumbnail by default, with a
 // looping autoplay video swapped in (crossfaded) only once actually hovered,
@@ -273,7 +280,7 @@ function DriveThumb({ project, onClick }: { project: any; onClick: () => void })
         ) : firstFile ? (
           hasVideo ? (
             <>
-              <img src={`/api/drive?thumb=${firstFile.id}`} alt={project.title} style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'cover', opacity: hovered && playerReady ? 0 : 0.85, transition: 'opacity 0.35s ease 0.2s' }} onError={e => { (e.target as HTMLImageElement).style.display = 'none' }} />
+              <img src={thumbSrc(firstFile)} alt={project.title} style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'cover', opacity: hovered && playerReady ? 0 : 0.85, transition: 'opacity 0.35s ease 0.2s' }} onError={e => { (e.target as HTMLImageElement).style.display = 'none' }} />
               {hovered && (
                 // A real <video> with muted+autoPlay is reliably honoured by
                 // every modern browser's autoplay policy — the Drive preview
@@ -346,7 +353,7 @@ function DeliveryThumbBanner({ project }: { project: any }) {
     <div style={{ width: '100%', height: 170, background: 'linear-gradient(135deg, #1A1F28 0%, #14181F 100%)', position: 'relative', overflow: 'hidden' }}>
       {!loading && firstFile && (
         isVideo(firstFile.mimeType) ? (
-          <img src={`/api/drive?thumb=${firstFile.id}`} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover', opacity: 0.55 }} onError={e => { (e.target as HTMLImageElement).style.display = 'none' }} />
+          <img src={thumbSrc(firstFile)} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover', opacity: 0.55 }} onError={e => { (e.target as HTMLImageElement).style.display = 'none' }} />
         ) : (
           <img src={`https://lh3.googleusercontent.com/d/${firstFile.id}`} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover', opacity: 0.55 }} onError={e => { (e.target as HTMLImageElement).style.display = 'none' }} />
         )
@@ -392,7 +399,7 @@ function ProjectThumbSquare({ project }: { project: any }) {
       {!loading && firstFile ? (
         isVideo(firstFile.mimeType) ? (
           <>
-            <img src={`/api/drive?thumb=${firstFile.id}`} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover', opacity: 0.8 }} onError={e => { (e.target as HTMLImageElement).style.display = 'none' }} />
+            <img src={thumbSrc(firstFile)} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover', opacity: 0.8 }} onError={e => { (e.target as HTMLImageElement).style.display = 'none' }} />
             <div style={{ position: 'absolute', width: 20, height: 20, borderRadius: '50%', background: 'rgba(0,0,0,0.6)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}><IconPlay size={9} style={{ marginLeft: 1, color: '#C8C2BB' }} /></div>
           </>
         ) : (
@@ -445,7 +452,7 @@ function FolderTileThumb({ folderId }: { folderId: string }) {
 
   return isVideo(firstFile.mimeType) ? (
     <div style={{ width:'100%', height:'100%', position:'relative', overflow:'hidden', background:'#0a0c10', display:'flex', alignItems:'center', justifyContent:'center' }}>
-      <img src={`/api/drive?thumb=${firstFile.id}`} alt="" style={{ position:'absolute', inset:0, width:'100%', height:'100%', objectFit:'cover', opacity:0.6 }} onError={e=>{(e.target as HTMLImageElement).style.display='none'}} />
+      <img src={thumbSrc(firstFile)} alt="" style={{ position:'absolute', inset:0, width:'100%', height:'100%', objectFit:'cover', opacity:0.6 }} onError={e=>{(e.target as HTMLImageElement).style.display='none'}} />
       <IconFolder size={26} style={{ position:'relative', color:'rgba(255,255,255,0.85)', filter:'drop-shadow(0 1px 4px rgba(0,0,0,0.6))' }} />
     </div>
   ) : (
@@ -660,6 +667,17 @@ function DriveFolder({ project, clientEmail, clientName }: { project: any; clien
     return () => window.removeEventListener('keydown', onKey)
   }, [previewFile, files])
 
+  // Warm the browser cache for the neighbouring photos while the current
+  // one is being looked at, so clicking the arrow usually just hits cache
+  // instead of waiting on a fresh fetch.
+  React.useEffect(() => {
+    if (!previewFile) return
+    const i = previewIndex()
+    ;[navigableFiles[i - 1], navigableFiles[i + 1]].forEach(f => {
+      if (f && isImage(f.mimeType)) { const img = new Image(); img.src = thumbSrc(f, 2000) }
+    })
+  }, [previewFile, files])
+
   function toggleFileSelected(id: string) {
     setSelectedFileIds(prev => {
       const next = new Set(prev)
@@ -751,7 +769,7 @@ function DriveFolder({ project, clientEmail, clientName }: { project: any; clien
                 <FolderTileThumb folderId={file.id} />
               ) : isVideo(file.mimeType) ? (
                 <div style={{ width:'100%', height:'100%', position:'relative', overflow:'hidden', background:'#0a0c10', display:'flex', alignItems:'center', justifyContent:'center' }}>
-                  <img src={`/api/drive?thumb=${file.id}`} alt={file.name} style={{ position:'absolute', inset:0, width:'100%', height:'100%', objectFit:'cover', opacity:0.75 }} onError={e=>{(e.target as HTMLImageElement).style.display='none'}} />
+                  <img src={thumbSrc(file)} alt={file.name} style={{ position:'absolute', inset:0, width:'100%', height:'100%', objectFit:'cover', opacity:0.75 }} onError={e=>{(e.target as HTMLImageElement).style.display='none'}} />
                   <div style={{ position:'relative', width:40, height:40, borderRadius:'50%', background:'rgba(0,0,0,0.65)', display:'flex', alignItems:'center', justifyContent:'center', border:'1.5px solid rgba(200,194,187,0.4)' }}><IconPlay size={15} style={{ marginLeft:2, color:'#C8C2BB' }} /></div>
                 </div>
               ) : isImage(file.mimeType) ? (
@@ -877,7 +895,7 @@ function DriveFolder({ project, clientEmail, clientName }: { project: any; clien
               </>
             ) : isImage(previewFile.mimeType) ? (
               <>
-                <img src={`/api/drive?thumb=${previewFile.id}&size=2000`} alt={previewFile.name} style={{ maxWidth:'100%', maxHeight:'80vh', objectFit:'contain', borderRadius:10, boxShadow:'0 20px 60px rgba(0,0,0,0.5)' }} />
+                <img src={thumbSrc(previewFile, 2000)} alt={previewFile.name} style={{ maxWidth:'100%', maxHeight:'80vh', objectFit:'contain', borderRadius:10, boxShadow:'0 20px 60px rgba(0,0,0,0.5)' }} />
                 <div style={{ fontSize:13, color:'rgba(200,194,187,0.6)', marginTop:14 }}>{previewFile.name}</div>
               </>
             ) : (

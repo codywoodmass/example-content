@@ -15,6 +15,13 @@ import TimeTrackerBar from '@/components/studio/TimeTrackerBar'
 import RingProgress from '@/components/studio/RingProgress'
 import { parseLabeledNotes } from '@/lib/parseNotes'
 
+// thumbnailLink comes back on every file from the folder listing these
+// components already fetch — passing it through lets /api/drive skip its
+// own lookup round-trip, which was the main reason stepping through a
+// photo's full preview felt slow (every "next" paid for two sequential
+// fetches to Google instead of one).
+const thumbSrc = (f: any, size?: number) => `/api/drive?thumb=${f.id}${size ? `&size=${size}` : ''}${f.thumbnailLink ? `&link=${encodeURIComponent(f.thumbnailLink)}` : ''}`
+
 // Small local icon set — mirrors the client portal's line icons so the
 // studio file browser reads the same way instead of falling back to emoji.
 type IconProps = { size?: number; color?: string; style?: React.CSSProperties }
@@ -81,7 +88,7 @@ function StudioFolderTileThumb({ folderId }: { folderId: string }) {
 
   return isVideo(firstFile.mimeType) ? (
     <div style={{ width:'100%', height:'100%', position:'relative', overflow:'hidden', background:'#0a0c10', display:'flex', alignItems:'center', justifyContent:'center' }}>
-      <img src={`/api/drive?thumb=${firstFile.id}`} alt="" style={{ position:'absolute', inset:0, width:'100%', height:'100%', objectFit:'cover', opacity:0.6 }} onError={e=>{(e.target as HTMLImageElement).style.display='none'}} />
+      <img src={thumbSrc(firstFile)} alt="" style={{ position:'absolute', inset:0, width:'100%', height:'100%', objectFit:'cover', opacity:0.6 }} onError={e=>{(e.target as HTMLImageElement).style.display='none'}} />
       <IconFolder size={26} style={{ position:'relative', color:'rgba(255,255,255,0.85)', filter:'drop-shadow(0 1px 4px rgba(0,0,0,0.6))' }} />
     </div>
   ) : (
@@ -171,6 +178,17 @@ function StudioDriveFolder({ driveUrl }: { driveUrl: string }) {
     return () => window.removeEventListener('keydown', onKey)
   }, [previewFile, files])
 
+  // Warm the browser cache for the neighbouring photos while the current
+  // one is being looked at, so clicking the arrow usually just hits cache
+  // instead of waiting on a fresh fetch.
+  React.useEffect(() => {
+    if (!previewFile) return
+    const i = previewIndex()
+    ;[navigableFiles[i - 1], navigableFiles[i + 1]].forEach(f => {
+      if (f && isImageMime(f.mimeType)) { const img = new Image(); img.src = thumbSrc(f, 2000) }
+    })
+  }, [previewFile, files])
+
   const breadcrumb = (
     <div style={{ display:'flex', flexWrap:'wrap' as const, alignItems:'center', gap:4, marginBottom:14, fontSize:11 }}>
       <span onClick={() => goToCrumb(-1)} style={{ cursor:'pointer', color: stack.length ? 'rgba(200,194,187,0.4)' : '#C8C2BB', textDecoration: stack.length ? 'underline' : 'none', display:'inline-flex', alignItems:'center', gap:5 }}><IconFolder size={12} /> Root</span>
@@ -206,7 +224,7 @@ function StudioDriveFolder({ driveUrl }: { driveUrl: string }) {
                     <StudioFolderTileThumb folderId={file.id} />
                   ) : isVideo ? (
                     <div style={{ width:'100%', height:'100%', position:'relative', overflow:'hidden', background:'#0a0c10', display:'flex', alignItems:'center', justifyContent:'center' }}>
-                      <img src={`/api/drive?thumb=${file.id}`} alt="" style={{ position:'absolute', inset:0, width:'100%', height:'100%', objectFit:'cover', opacity:0.75 }} onError={e=>{(e.target as HTMLImageElement).style.display='none'}} />
+                      <img src={thumbSrc(file)} alt="" style={{ position:'absolute', inset:0, width:'100%', height:'100%', objectFit:'cover', opacity:0.75 }} onError={e=>{(e.target as HTMLImageElement).style.display='none'}} />
                       <div style={{ position:'relative', width:40, height:40, borderRadius:'50%', background:'rgba(0,0,0,0.65)', display:'flex', alignItems:'center', justifyContent:'center', border:'1.5px solid rgba(200,194,187,0.4)' }}><IconPlay size={15} style={{ marginLeft:2, color:'#C8C2BB' }} /></div>
                     </div>
                   ) : isImage ? (
@@ -278,7 +296,7 @@ function StudioDriveFolder({ driveUrl }: { driveUrl: string }) {
           ) : (
             <div onClick={e => e.stopPropagation()}>
               {previewFile.mimeType?.includes('image') ? (
-                <img src={`/api/drive?thumb=${previewFile.id}&size=2000`} alt={previewFile.name} style={{ maxWidth:'94vw', maxHeight:'88vh', objectFit:'contain', borderRadius:6 }} />
+                <img src={thumbSrc(previewFile, 2000)} alt={previewFile.name} style={{ maxWidth:'94vw', maxHeight:'88vh', objectFit:'contain', borderRadius:6 }} />
               ) : (
                 <a href={previewFile.webViewLink} target="_blank" rel="noopener noreferrer" style={{ color:'#C8C2BB', fontSize:14 }}>Open file in Google Drive</a>
               )}
@@ -324,7 +342,7 @@ function StudioDriveThumb({ driveUrl }: { driveUrl: string }) {
 
   if (isVideo) return (
     <div style={{ width:'100%', height:'100%', position:'relative', background:'#0a0c10', display:'flex', alignItems:'center', justifyContent:'center' }}>
-      <img src={`/api/drive?thumb=${thumb.id}`} alt="" style={{ position:'absolute', inset:0, width:'100%', height:'100%', objectFit:'cover', opacity:0.8 }} onError={e=>{(e.target as HTMLImageElement).style.display='none'}} />
+      <img src={thumbSrc(thumb)} alt="" style={{ position:'absolute', inset:0, width:'100%', height:'100%', objectFit:'cover', opacity:0.8 }} onError={e=>{(e.target as HTMLImageElement).style.display='none'}} />
       <div style={{ position:'relative', width:32, height:32, borderRadius:'50%', background:'rgba(0,0,0,0.6)', display:'flex', alignItems:'center', justifyContent:'center', border:'1px solid rgba(200,194,187,0.3)', zIndex:1 }}><span style={{ fontSize:12, marginLeft:2, color:'#fff' }}>▶</span></div>
     </div>
   )

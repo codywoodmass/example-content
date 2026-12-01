@@ -4,6 +4,13 @@ import { useParams } from 'next/navigation'
 
 type Project = { id: string; title: string; client: string; address: string; category: string; drive_url: string; delivery_due: string; shoot_date: string }
 
+// thumbnailLink comes back on every file from the folder listing these
+// components already fetch — passing it through lets /api/drive skip its
+// own lookup round-trip, which was the main reason stepping through a
+// photo's full preview felt slow (every "next" paid for two sequential
+// fetches to Google instead of one).
+const thumbSrc = (f: any, size?: number) => `/api/drive?thumb=${f.id}${size ? `&size=${size}` : ''}${f.thumbnailLink ? `&link=${encodeURIComponent(f.thumbnailLink)}` : ''}`
+
 export default function PublicContentViewer() {
   const params = useParams()
   const id = params?.id as string
@@ -157,6 +164,17 @@ function PublicDriveViewer({ project }: { project: Project }) {
     return () => window.removeEventListener('keydown', onKey)
   }, [previewFile, files])
 
+  // Warm the browser cache for the neighbouring photos while the current
+  // one is being looked at, so clicking the arrow usually just hits cache
+  // instead of waiting on a fresh fetch.
+  useEffect(() => {
+    if (!previewFile) return
+    const i = previewIndex()
+    ;[navigableFiles[i - 1], navigableFiles[i + 1]].forEach(f => {
+      if (f && isImage(f.mimeType)) { const img = new Image(); img.src = thumbSrc(f, 2000) }
+    })
+  }, [previewFile, files])
+
   function toggleFileSelected(id: string) {
     setSelectedFileIds(prev => {
       const next = new Set(prev)
@@ -290,7 +308,7 @@ function PublicDriveViewer({ project }: { project: Project }) {
             {isVideo(previewFile.mimeType) ? (
               <iframe src={`https://drive.google.com/file/d/${previewFile.id}/preview`} style={{ width: '100%', maxWidth: previewFile.videoMediaMetadata && parseInt(previewFile.videoMediaMetadata.height) > parseInt(previewFile.videoMediaMetadata.width) ? 'min(40vw,700px)' : '84vw', height: '82vh', border: 'none', borderRadius: 6 }} allow="autoplay; fullscreen" allowFullScreen />
             ) : isImage(previewFile.mimeType) ? (
-              <img src={`/api/drive?thumb=${previewFile.id}&size=2000`} alt={previewFile.name} style={{ maxWidth: '94vw', maxHeight: '86vh', objectFit: 'contain', borderRadius: 6 }} />
+              <img src={thumbSrc(previewFile, 2000)} alt={previewFile.name} style={{ maxWidth: '94vw', maxHeight: '86vh', objectFit: 'contain', borderRadius: 6 }} />
             ) : (
               <a href={previewFile.webViewLink} target="_blank" rel="noopener noreferrer" style={{ color: '#C8C2BB', fontSize: 14 }}>Open file in Google Drive</a>
             )}
@@ -380,7 +398,7 @@ function FolderThumb({ folderId }: { folderId: string }) {
 
   return isVideo(firstFile.mimeType) ? (
     <div style={{ width: '100%', height: '100%', position: 'relative', overflow: 'hidden', background: '#0a0c10', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-      <img src={`/api/drive?thumb=${firstFile.id}`} alt="" style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'cover', opacity: 0.6 }} onError={e => { (e.target as HTMLImageElement).style.display = 'none' }} />
+      <img src={thumbSrc(firstFile)} alt="" style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'cover', opacity: 0.6 }} onError={e => { (e.target as HTMLImageElement).style.display = 'none' }} />
       <span style={{ position: 'relative', fontSize: 28, filter: 'drop-shadow(0 1px 4px rgba(0,0,0,0.6))' }}>📁</span>
     </div>
   ) : (
