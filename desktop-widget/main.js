@@ -1,5 +1,6 @@
 const { app, BrowserWindow, Tray, Menu, screen, nativeImage, ipcMain } = require('electron')
 const path = require('path')
+const fs = require('fs')
 
 // Points at the real, live studio portal page — this shell supplies only
 // the floating/frameless/always-on-top window chrome. The page itself
@@ -20,17 +21,45 @@ const MAX_HEIGHT = 400
 let win = null
 let tray = null
 
+// Remembers wherever the widget was last dragged to, so moving it out of the
+// way of another app's window controls once is permanent — otherwise every
+// relaunch snaps it right back to the default corner.
+const BOUNDS_FILE = path.join(app.getPath('userData'), 'window-bounds.json')
+function loadSavedBounds() {
+  try { return JSON.parse(fs.readFileSync(BOUNDS_FILE, 'utf8')) } catch { return null }
+}
+function saveBounds() {
+  if (!win || win.isDestroyed()) return
+  try { fs.writeFileSync(BOUNDS_FILE, JSON.stringify(win.getBounds())) } catch {}
+}
+// Guards against restoring a position from a monitor that's no longer
+// connected (e.g. an external display unplugged since the last launch).
+function isOnScreen(bounds) {
+  return screen.getAllDisplays().some(({ workArea: a }) =>
+    bounds.x >= a.x - 50 && bounds.y >= a.y - 50 && bounds.x < a.x + a.width && bounds.y < a.y + a.height)
+}
+
 function createWindow() {
   const { workArea } = screen.getPrimaryDisplay()
+  // Bottom-right instead of top-right — the top of the screen is exactly
+  // where every browser/app keeps its own tabs, extensions and window
+  // controls, so an always-on-top widget parked there silently eats clicks
+  // meant for whatever's underneath it. Bottom-right collides with almost
+  // nothing (workArea already excludes the Dock and menu bar).
+  const defaultBounds = {
+    width: WIDTH, height: HEIGHT,
+    x: workArea.x + workArea.width - WIDTH - 20,
+    y: workArea.y + workArea.height - HEIGHT - 20,
+  }
+  const saved = loadSavedBounds()
+  const bounds = saved && isOnScreen(saved) ? saved : defaultBounds
+
   win = new BrowserWindow({
-    width: WIDTH,
-    height: HEIGHT,
+    ...bounds,
     minWidth: MIN_WIDTH,
     minHeight: MIN_HEIGHT,
     maxWidth: MAX_WIDTH,
     maxHeight: MAX_HEIGHT,
-    x: workArea.x + workArea.width - WIDTH - 20,
-    y: workArea.y + 20,
     frame: false,
     transparent: true,
     hasShadow: true,
@@ -52,6 +81,11 @@ function createWindow() {
   win.setAlwaysOnTop(true, 'floating')
   win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
   win.loadURL(WIDGET_URL)
+
+  let saveTimer = null
+  const scheduleSave = () => { clearTimeout(saveTimer); saveTimer = setTimeout(saveBounds, 400) }
+  win.on('move', scheduleSave)
+  win.on('resize', scheduleSave)
 
   // Closing (the in-page ✕) hides rather than destroys the window, so the
   // timer keeps running server-side and reopening is instant via the tray.
