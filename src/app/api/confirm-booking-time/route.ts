@@ -3,6 +3,7 @@ import { createClient } from '@supabase/supabase-js'
 import { formatTime12, nzOffset } from '@/lib/time'
 import { getGoogleClients } from '@/lib/google'
 import { renderEmail } from '@/lib/emailTemplate'
+import { resolveTeamMemberName } from '@/lib/teamMembers'
 
 const STUDIO_EMAIL = 'cody@examplecontent.co.nz'
 
@@ -67,11 +68,14 @@ export async function POST(req: NextRequest) {
     const [eh, em] = project.shoot_window_end.split(':').map(Number)
     const hours = Math.round(((eh + em / 60) - (sh + sm / 60)) * 100) / 100
     if (hours > 0) {
+      // Time tracking only ever belongs to Cody or Fin — never left
+      // unassigned — so this auto-logged entry still needs a real person.
+      const person = (await resolveTeamMemberName(admin, STUDIO_EMAIL)) || 'Cody'
       await admin.from('time_entries').insert({
         project_id: project.id,
         phase: 'Shooting',
         hours,
-        person: null,
+        person,
         entry_date: project.shoot_date,
         note: 'Auto-logged from the booked shoot time',
       })

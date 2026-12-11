@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { supabase } from '@/lib/supabase'
 import { notify } from '@/lib/notify'
+import { STUDIO_OWNER_EMAIL, resolveTeamMemberName } from '@/lib/teamMembers'
 
 export type ActiveTimer = { id: string; project_id: string; person: string; phase: string; started_at: string }
 
@@ -67,11 +68,12 @@ export async function ensureShootTimeEntry(projectId: string, shootDate: string 
   if (![sh, sm, eh, em].every(Number.isFinite)) return
   const hours = Math.round(((eh + em / 60) - (sh + sm / 60)) * 100) / 100
   if (hours <= 0) return
+  const person = (await resolveTeamMemberName(supabase, STUDIO_OWNER_EMAIL)) || 'Cody'
   await supabase.from('time_entries').insert([{
     project_id: projectId,
     phase: 'Shooting',
     hours,
-    person: null,
+    person,
     entry_date: shootDate,
     note: 'Auto-logged from the booked shoot time',
   }])
