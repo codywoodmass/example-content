@@ -148,6 +148,17 @@ export default function TeamPage() {
     setMemberEntries(p => p.filter(e => e.id !== id))
   }
 
+  const [editingMemberEntryId, setEditingMemberEntryId] = useState<string | null>(null)
+  const [editingMemberEntryHours, setEditingMemberEntryHours] = useState('')
+  async function saveMemberEntryHours(id: string) {
+    const hours = parseFloat(editingMemberEntryHours)
+    if (!Number.isFinite(hours) || hours <= 0) { notify('Enter a valid number of hours', 'error'); return }
+    const { error } = await supabase.from('time_entries').update({ hours }).eq('id', id)
+    if (error) { notify('Error updating time: ' + error.message, 'error'); return }
+    setMemberEntries(p => p.map(e => e.id === id ? { ...e, hours } : e))
+    setEditingMemberEntryId(null)
+  }
+
   async function uploadTeamPhoto(file: File, apply: (url: string) => void) {
     setUploadingPhoto(true)
     try {
@@ -361,7 +372,21 @@ export default function TeamPage() {
                           {memberEntries.map((e, i) => (
                             <div key={e.id} style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '10px 14px', borderBottom: i < memberEntries.length - 1 ? '0.5px solid rgba(200,194,187,0.06)' : 'none' }}>
                               <span style={{ fontSize: 11, color: 'rgba(200,194,187,0.35)', width: 60, flexShrink: 0 }}>{new Date(e.entry_date + 'T12:00:00').toLocaleDateString('en-NZ', { day: 'numeric', month: 'short' })}</span>
-                              <span style={{ fontSize: 12, fontWeight: 500, color: '#C8C2BB', width: 44, flexShrink: 0 }}>{e.hours}h</span>
+                              {editingMemberEntryId === e.id ? (
+                                <input
+                                  type="number" step="0.25" min="0" autoFocus value={editingMemberEntryHours}
+                                  onChange={ev => setEditingMemberEntryHours(ev.target.value)}
+                                  onKeyDown={ev => { if (ev.key === 'Enter') saveMemberEntryHours(e.id); if (ev.key === 'Escape') setEditingMemberEntryId(null) }}
+                                  onBlur={() => saveMemberEntryHours(e.id)}
+                                  style={{ width: 44, flexShrink: 0, background: 'rgba(200,194,187,0.08)', border: '0.5px solid rgba(200,194,187,0.25)', borderRadius: 3, padding: '3px 4px', fontSize: 12, color: '#C8C2BB', fontFamily: 'inherit', outline: 'none' }}
+                                />
+                              ) : (
+                                <span
+                                  onClick={() => { setEditingMemberEntryId(e.id); setEditingMemberEntryHours(String(e.hours)) }}
+                                  title="Click to adjust the hours"
+                                  style={{ fontSize: 12, fontWeight: 500, color: '#C8C2BB', width: 44, flexShrink: 0, cursor: 'pointer' }}
+                                >{e.hours}h</span>
+                              )}
                               <span style={{ fontSize: 9, letterSpacing: '0.06em', textTransform: 'uppercase', padding: '2px 7px', borderRadius: 2, background: e.billable ? 'rgba(100,200,130,0.1)' : 'rgba(200,194,187,0.08)', color: e.billable ? 'rgba(100,200,130,0.8)' : 'rgba(200,194,187,0.4)', flexShrink: 0 }}>{e.billable ? 'Billable' : 'Non-billable'}</span>
                               <span style={{ fontSize: 12, color: '#C8C2BB', flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' as const }}>
                                 {e.projects1?.title || e.label || e.phase}{e.note ? ' — ' + e.note : ''}

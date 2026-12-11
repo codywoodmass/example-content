@@ -10,7 +10,7 @@ import { formatTime12 } from '@/lib/time'
 import { stageLabel } from '@/lib/stages'
 import { parseLabeledNotes } from '@/lib/parseNotes'
 import LabeledNotes from '@/components/studio/LabeledNotes'
-import { useTimeTracking, elapsedLabel } from '@/lib/timeTracking'
+import { useTimeTracking, elapsedLabel, ensureShootTimeEntry } from '@/lib/timeTracking'
 import TimeTrackerBar from '@/components/studio/TimeTrackerBar'
 import { PACKAGE_ESTIMATES } from '@/lib/packageEstimates'
 import { fuzzySearch } from '@/lib/fuzzySearch'
@@ -289,6 +289,15 @@ function ProjectsPageInner() {
   const [modalEditing, setModalEditing] = useState(false)
   const [modalTab, setModalTab] = useState<'overview' | 'brief' | 'internal' | 'history'>('overview')
   useEffect(() => { setModalTab('overview') }, [modalProject?.id])
+  // Lets another page deep-link straight to a specific tab (e.g. the Time
+  // Tracking page's "view history" links land on History, not the default
+  // Job tab) via ?open=<id>&tab=<tabId> — runs right after the reset above
+  // so it has the last word for this project-open.
+  useEffect(() => {
+    if (!modalProject?.id) return
+    const tabParam = searchParams.get('tab')
+    if (tabParam === 'overview' || tabParam === 'brief' || tabParam === 'internal' || tabParam === 'history') setModalTab(tabParam)
+  }, [modalProject?.id, searchParams])
   const [modalSaving, setModalSaving] = useState(false)
   const [modalSaved, setModalSaved] = useState(false)
   const [autoSaveTimer, setAutoSaveTimer] = useState<any>(null)
@@ -720,6 +729,17 @@ function ProjectsPageInner() {
     setTimeEntries(p => p.filter(t => t.id !== id))
   }
 
+  const [editingTimeEntryId, setEditingTimeEntryId] = useState<string | null>(null)
+  const [editingTimeEntryHours, setEditingTimeEntryHours] = useState('')
+  async function saveTimeEntryHours(id: string) {
+    const hours = parseFloat(editingTimeEntryHours)
+    if (!Number.isFinite(hours) || hours <= 0) { notify('Enter a valid number of hours', 'error'); return }
+    const { error } = await supabase.from('time_entries').update({ hours }).eq('id', id)
+    if (error) { notify('Error updating time: ' + error.message, 'error'); return }
+    setTimeEntries(p => p.map(t => t.id === id ? { ...t, hours } : t))
+    setEditingTimeEntryId(null)
+  }
+
   async function resolveFeedback(id: string) {
     await supabase.from('video_feedback').update({ status: 'resolved' }).eq('id', id)
     setProjectFeedback(p => p.map(f => f.id === id ? { ...f, status: 'resolved' } : f))
@@ -1052,7 +1072,9 @@ function ProjectsPageInner() {
     }).eq('id', modalProject.id)
     if (!error) {
       await logProjectFieldChanges(modalProject.id, before, modalProject, studioEmail)
+      await ensureShootTimeEntry(modalProject.id, modalProject.shoot_date, modalProject.shoot_window_start, modalProject.shoot_window_end)
       reloadProjectHistory(modalProject.id)
+      reloadTimeEntries(modalProject.id)
       setProjects(p => p.map(proj => proj.id === modalProject.id ? { ...proj, ...modalProject } : proj))
       setModalSaved(true)
       setTimeout(() => setModalSaved(false), 2000)
@@ -1550,6 +1572,7 @@ function ProjectsPageInner() {
         }], { onConflict: 'email', ignoreDuplicates: false })
       }
       await logProjectEvent(data.id, 'created', 'Project created', studioEmail)
+      await ensureShootTimeEntry(data.id, data.shoot_date, data.shoot_window_start, data.shoot_window_end)
       setProjects(p => [data, ...p])
       setShowNewModal(false)
       setNewForm({ title: '', client: '', contact: '', email: '', category: 'Property', stage: 'Enquiry', brief_due: '', shoot_window_start: '', shoot_window_end: '', shoot_date: '', draft_due: '', delivery_due: '', address: '', reference_url: '', supplied_info: '', shoot_package: '', custom_package_name: '', custom_price: '' })
@@ -1560,6 +1583,16 @@ function ProjectsPageInner() {
       router.push(`/portal/studio/projects/${data.id}`)
     }
     setSaving(false)
+  }
+
+  // Enquiry and Pre-Production are both "waiting on a shoot" columns — whatever
+  // the overall sort dropdown is set to, these two always lead with whichever
+  // shoot is coming up soonest, since that's the one thing that actually
+  // matters day-to-day for a job that hasn't been shot yet.
+  const SHOOT_DATE_SORTED_STAGES = ['Enquiry', 'Pre-Production']
+  function sortStageProjects(list: Project[], stage: string) {
+    if (!SHOOT_DATE_SORTED_STAGES.includes(stage)) return list
+    return [...list].sort((a, b) => (a.shoot_date || '9999') < (b.shoot_date || '9999') ? -1 : 1)
   }
 
   const filtered = projects.filter(p => {
@@ -1800,7 +1833,7 @@ function ProjectsPageInner() {
       {!showArchived && viewMode === 'kanban' && (
         <div className="ec-kanban" style={{ display: 'grid', gridTemplateColumns: `repeat(${STAGES.length}, 1fr)`, height: 'calc(100vh - 57px)', overflow: 'auto' }}>
           {STAGES.map(stage => {
-            const stageProjects = filtered.filter(p => p.stage === stage)
+            const stageProjects = sortStageProjects(filtered.filter(p => p.stage === stage), stage)
             const c = STAGE_COLORS[stage]
             const isOver = dragOverStage === stage
             return (
@@ -1835,7 +1868,7 @@ function ProjectsPageInner() {
                   pipeline order (Enquiry → Completed), since triaging a
                   list wants "what's nearly out the door" at the top. */}
               {[...STAGES].reverse().map(stage => {
-                const stageProjects = filtered.filter(p => p.stage === stage)
+                const stageProjects = sortStageProjects(filtered.filter(p => p.stage === stage), stage)
                 if (stageProjects.length === 0) return null
                 const sc = STAGE_COLORS[stage] || { color: '#C8C2BB', border: 'rgba(200,194,187,0.2)' }
                 return (
@@ -2709,7 +2742,23 @@ function ProjectsPageInner() {
                         {timeEntries.map((t, i) => (
                           <div key={t.id} style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '10px 14px', borderBottom: i < timeEntries.length - 1 ? '0.5px solid rgba(200,194,187,0.06)' : 'none' }}>
                             <span style={{ fontSize: 10, letterSpacing: '0.06em', textTransform: 'uppercase', color: 'rgba(200,194,187,0.4)', width: 100, flexShrink: 0 }}>{t.phase}</span>
-                            <span style={{ fontSize: 12, fontWeight: 500, color: '#C8C2BB', width: 44, flexShrink: 0 }}>{t.hours}h</span>
+                            {editingTimeEntryId === t.id ? (
+                              <span style={{ width: 44, flexShrink: 0, display: 'flex', alignItems: 'center' }}>
+                                <input
+                                  type="number" step="0.25" min="0" autoFocus value={editingTimeEntryHours}
+                                  onChange={e => setEditingTimeEntryHours(e.target.value)}
+                                  onKeyDown={e => { if (e.key === 'Enter') saveTimeEntryHours(t.id); if (e.key === 'Escape') setEditingTimeEntryId(null) }}
+                                  onBlur={() => saveTimeEntryHours(t.id)}
+                                  style={{ width: 44, background: 'rgba(200,194,187,0.08)', border: '0.5px solid rgba(200,194,187,0.25)', borderRadius: 3, padding: '3px 4px', fontSize: 12, color: '#C8C2BB', fontFamily: 'inherit', outline: 'none' }}
+                                />
+                              </span>
+                            ) : (
+                              <span
+                                onClick={() => { setEditingTimeEntryId(t.id); setEditingTimeEntryHours(String(t.hours)) }}
+                                title="Click to adjust the hours"
+                                style={{ fontSize: 12, fontWeight: 500, color: '#C8C2BB', width: 44, flexShrink: 0, cursor: 'pointer' }}
+                              >{t.hours}h</span>
+                            )}
                             <span style={{ fontSize: 11, color: 'rgba(200,194,187,0.5)', width: 80, flexShrink: 0 }}>{t.person || '—'}</span>
                             <span style={{ fontSize: 11, color: 'rgba(200,194,187,0.35)', width: 110, flexShrink: 0 }}>
                               {new Date(t.entry_date + 'T12:00:00').toLocaleDateString('en-NZ', { day: 'numeric', month: 'short' })}

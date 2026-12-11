@@ -54,6 +54,29 @@ export async function stopTimer(timer: ActiveTimer): Promise<{ error: string | n
   return { error: deleteError ? deleteError.message : null }
 }
 
+// Pre-fills the Shooting entry from the booked shoot window the moment one
+// exists, instead of making someone log it by hand after the fact — stays
+// purely additive (only fires once per project, via the "no Shooting entry
+// yet" guard) so it never clobbers an entry that's since been hand-tweaked.
+export async function ensureShootTimeEntry(projectId: string, shootDate: string | null | undefined, startTime: string | null | undefined, endTime: string | null | undefined) {
+  if (!projectId || !shootDate || !startTime || !endTime) return
+  const { data: existing } = await supabase.from('time_entries').select('id').eq('project_id', projectId).eq('phase', 'Shooting').limit(1)
+  if (existing && existing.length > 0) return
+  const [sh, sm] = startTime.split(':').map(Number)
+  const [eh, em] = endTime.split(':').map(Number)
+  if (![sh, sm, eh, em].every(Number.isFinite)) return
+  const hours = Math.round(((eh + em / 60) - (sh + sm / 60)) * 100) / 100
+  if (hours <= 0) return
+  await supabase.from('time_entries').insert([{
+    project_id: projectId,
+    phase: 'Shooting',
+    hours,
+    person: null,
+    entry_date: shootDate,
+    note: 'Auto-logged from the booked shoot time',
+  }])
+}
+
 export function elapsedLabel(startedAt: string, now: number): string {
   const ms = Math.max(0, now - new Date(startedAt).getTime())
   const totalMin = Math.floor(ms / 60000)

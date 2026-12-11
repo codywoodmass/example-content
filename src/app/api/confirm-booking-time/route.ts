@@ -58,6 +58,26 @@ export async function POST(req: NextRequest) {
     actor: booking.client_name || booking.client_email || 'Client',
   })
 
+  // Pre-fills the Shooting time entry from the booked window, same as every
+  // other project-creation path — see ensureShootTimeEntry in
+  // src/lib/timeTracking.ts (duplicated here since this route runs
+  // server-side with the admin client, not the browser one that lib uses).
+  if (project.shoot_date && project.shoot_window_start && project.shoot_window_end) {
+    const [sh, sm] = project.shoot_window_start.split(':').map(Number)
+    const [eh, em] = project.shoot_window_end.split(':').map(Number)
+    const hours = Math.round(((eh + em / 60) - (sh + sm / 60)) * 100) / 100
+    if (hours > 0) {
+      await admin.from('time_entries').insert({
+        project_id: project.id,
+        phase: 'Shooting',
+        hours,
+        person: null,
+        entry_date: project.shoot_date,
+        note: 'Auto-logged from the booked shoot time',
+      })
+    }
+  }
+
   const dateLabel = booking.proposed_date ? new Date(`${booking.proposed_date}T12:00:00`).toLocaleDateString('en-NZ', { weekday: 'long', day: 'numeric', month: 'long' }) : null
   const timeLabel = booking.proposed_start_time ? formatTime12(booking.proposed_start_time) : null
   const projectUrl = new URL(`/portal/studio/projects?open=${project.id}`, req.nextUrl.origin).toString()

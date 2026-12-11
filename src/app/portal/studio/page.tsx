@@ -10,7 +10,7 @@ import { notify, confirmDialog, ToastHost, ConfirmHost } from '@/lib/notify'
 import { useRouter } from 'next/navigation'
 import LoadingScreen from '@/components/public/LoadingScreen'
 import LabeledNotes from '@/components/studio/LabeledNotes'
-import { useTimeTracking, mondayOf } from '@/lib/timeTracking'
+import { useTimeTracking, mondayOf, ensureShootTimeEntry } from '@/lib/timeTracking'
 import TimeTrackerBar from '@/components/studio/TimeTrackerBar'
 import RingProgress from '@/components/studio/RingProgress'
 import { parseLabeledNotes } from '@/lib/parseNotes'
@@ -1143,6 +1143,7 @@ export default function StudioPortal() {
     }
     if (data) {
       await logProjectEvent(data.id, 'created', `Project created from ${booking.client_name || booking.client_email || 'client'}'s booking`, booking.client_name || booking.client_email || 'Client')
+      await ensureShootTimeEntry(data.id, data.shoot_date, data.shoot_window_start, data.shoot_window_end)
       const deliverables = []
       if (booking.shoot_package) deliverables.push({ id: '1', name: booking.shoot_package, done: false })
       if (booking.deliverables) deliverables.push({ id: '2', name: booking.deliverables, done: false })
@@ -3191,6 +3192,7 @@ export default function StudioPortal() {
                         // never showed up on the studio's calendar at all.
                         const crProject = dashProjects.find((p: any) => p.id === respondingToCR.project_id)
                         await logProjectEvent(respondingToCR.project_id, 'milestone', `Shoot rescheduled to ${new Date(shootDate + 'T12:00:00').toLocaleDateString('en-NZ', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })} at ${formatTime12(startTime)}`, user?.email || null)
+                        await ensureShootTimeEntry(respondingToCR.project_id, shootDate, startTime, endTime)
                         try {
                           const res = await fetch('/api/calendar', {
                             method: 'POST',

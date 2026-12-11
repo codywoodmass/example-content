@@ -15,7 +15,8 @@ const NAV = [
     { id: 'todos', label: 'To Do List', href: '/portal/studio/todos', view: '' },
   ]},
   { label: 'Team', items: [
-    { id: 'team', label: 'Team & Time', href: '/portal/studio/team', view: '' },
+    { id: 'team', label: 'Team', href: '/portal/studio/team', view: '' },
+    { id: 'time-tracking', label: 'Time Tracking', href: '/portal/studio/team/time-tracking', view: '' },
     { id: 'equipment', label: 'Equipment', href: '/portal/studio/equipment', view: '' },
     { id: 'archive', label: 'Archive', href: '/portal/studio/archive', view: '' },
   ]},
@@ -80,8 +81,8 @@ export default function StudioSidebar({ active, onViewChange }: { active?: strin
     setNotifOpen(false)
   }
 
-  // Editors get everything except Finance, Team & Time / Equipment, and booking
-  // requests. Fail closed while role is still loading (null) so none of this
+  // Editors get everything except Finance, Team / Time Tracking / Equipment,
+  // and booking requests. Fail closed while role is still loading (null) so none of this
   // flashes for an editor account — it only appears once the role is confirmed
   // as exactly 'studio'.
   const nav = NAV
