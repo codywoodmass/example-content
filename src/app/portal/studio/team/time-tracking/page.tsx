@@ -7,7 +7,7 @@ import { notify, ToastHost, ConfirmHost } from '@/lib/notify'
 import { localDateKey } from '@/lib/time'
 import { useTimeTracking, mondayOf } from '@/lib/timeTracking'
 
-type ProjectLite = { id: string; title: string; client: string; address: string; category: string; shoot_date: string | null; archived: boolean; stage: string; amount: number | null }
+type ProjectLite = { id: string; title: string; client: string; address: string; category: string; shoot_date: string | null; archived: boolean; stage: string; amount: number | null; delivered_at: string | null }
 type EntryLite = { project_id: string | null; phase: string; hours: number; entry_date: string }
 type WeekEntryLite = { person: string | null; project_id: string | null; hours: number }
 
@@ -47,7 +47,7 @@ export default function TimeTrackingPage() {
     const [projRes, entryRes, weekRes] = await Promise.all([
       // Deliberately no `.eq('archived', ...)` filter — this page's whole
       // point is a complete history, archived projects included.
-      supabase.from('projects1').select('id, title, client, address, category, shoot_date, archived, stage, amount'),
+      supabase.from('projects1').select('id, title, client, address, category, shoot_date, archived, stage, amount, delivered_at'),
       supabase.from('time_entries').select('project_id, phase, hours, entry_date'),
       // Time tracking only ever belongs to Cody or Fin now — never left
       // unassigned — so `person` here is always a real name.
@@ -112,6 +112,50 @@ export default function TimeTrackingPage() {
     projectsForRate++
   })
   const avgHourlyRate = hoursForRate > 0 ? revenueForRate / hoursForRate : null
+
+  // Turnaround — shoot date to first delivery, for every project that's
+  // actually been delivered. Uses delivered_at (first delivery) rather than
+  // redelivered_at, since a redelivery is a later update, not the original
+  // turnaround.
+  const turnaroundRows = projects
+    .filter(p => p.shoot_date && p.delivered_at)
+    .map(p => ({
+      id: p.id,
+      title: p.title || p.address || 'Untitled project',
+      deliveredAt: p.delivered_at as string,
+      days: Math.round((new Date(p.delivered_at as string).getTime() - new Date(p.shoot_date + 'T00:00:00').getTime()) / 86400000),
+    }))
+    .filter(r => r.days >= 0)
+    .sort((a, b) => a.deliveredAt.localeCompare(b.deliveredAt))
+  const avgTurnaroundDays = avg(turnaroundRows.map(r => r.days))
+  const recentTurnaround = turnaroundRows.slice(-12)
+  const maxTurnaroundDays = Math.max(1, ...recentTurnaround.map(r => r.days))
+
+  // Per-client lifetime hours vs. spend — every hour ever logged against
+  // any of that client's projects, next to the total amount billed to them.
+  const perClientHours: Record<string, number> = {}
+  entries.forEach(e => {
+    if (!e.project_id) return
+    const proj = projectById[e.project_id]
+    if (!proj) return
+    const client = proj.client || 'Unknown client'
+    perClientHours[client] = (perClientHours[client] || 0) + (Number(e.hours) || 0)
+  })
+  const perClientSpend: Record<string, number> = {}
+  const perClientProjectCount: Record<string, number> = {}
+  projects.forEach(p => {
+    const client = p.client || 'Unknown client'
+    perClientSpend[client] = (perClientSpend[client] || 0) + (Number(p.amount) || 0)
+    perClientProjectCount[client] = (perClientProjectCount[client] || 0) + 1
+  })
+  const clientRows = Array.from(new Set([...Object.keys(perClientHours), ...Object.keys(perClientSpend)]))
+    .map(client => {
+      const hours = perClientHours[client] || 0
+      const spend = perClientSpend[client] || 0
+      return { client, hours, spend, projectCount: perClientProjectCount[client] || 0, rate: hours > 0 ? spend / hours : null }
+    })
+    .filter(r => r.hours > 0 || r.spend > 0)
+    .sort((a, b) => b.hours - a.hours)
 
   // Per-project total across every phase, for the project list below.
   const perProjectTotal: Record<string, number> = {}
@@ -252,6 +296,57 @@ export default function TimeTrackingPage() {
                 <div style={{ fontSize: 11, color: 'rgba(200,194,187,0.4)', marginTop: 4 }}>Average rate charged, Pre-Production + Shoot + Edit{projectsForRate > 0 ? ` · across ${projectsForRate} job${projectsForRate !== 1 ? 's' : ''}` : ''}</div>
               </div>
             </div>
+
+            {/* TURNAROUND — shoot date to first delivery */}
+            {turnaroundRows.length > 0 && (
+              <div>
+                <div style={{ fontSize: 10, letterSpacing: '0.16em', textTransform: 'uppercase', color: 'rgba(200,194,187,0.28)', marginBottom: 14 }}>Turnaround — shoot to delivery</div>
+                <div style={{ background: '#1A1F28', border: '0.5px solid rgba(200,194,187,0.09)', borderRadius: 7, padding: '18px 20px', display: 'flex', flexDirection: 'column', gap: 16 }}>
+                  <div>
+                    <div style={{ fontSize: 22, fontWeight: 600, color: '#fff' }}>{avgTurnaroundDays !== null ? `${avgTurnaroundDays.toFixed(1)} days` : '—'}</div>
+                    <div style={{ fontSize: 11, color: 'rgba(200,194,187,0.4)', marginTop: 4 }}>Average, across {turnaroundRows.length} delivered job{turnaroundRows.length !== 1 ? 's' : ''}</div>
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'flex-end', gap: 10, height: 120 }}>
+                    {recentTurnaround.map(r => {
+                      const barPct = Math.max(2, (r.days / maxTurnaroundDays) * 100)
+                      const label = new Date(r.deliveredAt).toLocaleDateString('en-NZ', { day: 'numeric', month: 'short' })
+                      return (
+                        <div key={r.id} title={r.title} style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'flex-end', gap: 6, height: '100%' }}>
+                          <span style={{ fontSize: 9, color: 'rgba(200,194,187,0.5)' }}>{r.days}d</span>
+                          <div style={{ width: '100%', maxWidth: 26, height: `${barPct}%`, minHeight: 2, background: 'rgba(210,175,80,0.75)', borderRadius: '3px 3px 0 0' }} />
+                          <span style={{ fontSize: 9, color: 'rgba(200,194,187,0.35)', whiteSpace: 'nowrap' as const }}>{label}</span>
+                        </div>
+                      )
+                    })}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* BY CLIENT — lifetime hours against lifetime spend */}
+            {clientRows.length > 0 && (
+              <div>
+                <div style={{ fontSize: 10, letterSpacing: '0.16em', textTransform: 'uppercase', color: 'rgba(200,194,187,0.28)', marginBottom: 14 }}>By client — hours vs. spend</div>
+                <div style={{ background: '#1A1F28', border: '0.5px solid rgba(200,194,187,0.09)', borderRadius: 7, overflow: 'hidden' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 14, padding: '9px 18px', borderBottom: '0.5px solid rgba(200,194,187,0.06)', fontSize: 9, letterSpacing: '0.06em', textTransform: 'uppercase', color: 'rgba(200,194,187,0.3)' }}>
+                    <span style={{ flex: 1, minWidth: 0 }}>Client</span>
+                    <span style={{ width: 60, flexShrink: 0, textAlign: 'right' as const }}>Jobs</span>
+                    <span style={{ width: 70, flexShrink: 0, textAlign: 'right' as const }}>Hours</span>
+                    <span style={{ width: 90, flexShrink: 0, textAlign: 'right' as const }}>Spend</span>
+                    <span style={{ width: 70, flexShrink: 0, textAlign: 'right' as const }}>$/hr</span>
+                  </div>
+                  {clientRows.map((r, i) => (
+                    <div key={r.client} style={{ display: 'flex', alignItems: 'center', gap: 14, padding: '11px 18px', borderBottom: i < clientRows.length - 1 ? '0.5px solid rgba(200,194,187,0.06)' : 'none' }}>
+                      <span style={{ flex: 1, minWidth: 0, fontSize: 12, color: '#C8C2BB', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' as const }}>{r.client}</span>
+                      <span style={{ width: 60, flexShrink: 0, fontSize: 11, color: 'rgba(200,194,187,0.4)', textAlign: 'right' as const }}>{r.projectCount}</span>
+                      <span style={{ width: 70, flexShrink: 0, fontSize: 12, fontWeight: 500, color: '#C8C2BB', textAlign: 'right' as const }}>{r.hours.toFixed(1)}h</span>
+                      <span style={{ width: 90, flexShrink: 0, fontSize: 11, color: 'rgba(200,194,187,0.4)', textAlign: 'right' as const }}>{r.spend > 0 ? `$${r.spend.toLocaleString()}` : '—'}</span>
+                      <span style={{ width: 70, flexShrink: 0, fontSize: 11, color: 'rgba(200,194,187,0.4)', textAlign: 'right' as const }}>{r.rate !== null ? `$${r.rate.toFixed(0)}` : '—'}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {/* ALL PROJECTS — one line each, click through to that project's history */}
             <div>
