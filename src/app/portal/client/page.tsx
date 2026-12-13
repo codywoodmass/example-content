@@ -4220,6 +4220,20 @@ export default function ClientPortal() {
                         project_title: selectedProject.title || '',
                       }]).select().single()
                       if (created) setPendingChangeRequests(p => [created, ...p])
+                      try {
+                        await fetch('/api/notify-change-request', {
+                          method: 'POST',
+                          headers: { 'Content-Type': 'application/json' },
+                          body: JSON.stringify({
+                            type: 'change',
+                            clientName: clientProfile?.name || accountEmail,
+                            clientEmail: accountEmail,
+                            projectTitle: selectedProject.title || '',
+                            projectId: selectedProject.id || null,
+                            message: changeRequest,
+                          }),
+                        })
+                      } catch (e) { console.error('notify-change-request error:', e) }
                       setChangeRequestSent(true)
                       setChangeRequest('')
                     }} disabled={!changeRequest.trim()} style={{ marginTop: 10, fontSize: 11, letterSpacing: '0.09em', textTransform: 'uppercase', padding: '9px 18px', borderRadius: 3, background: changeRequest.trim() ? '#C8C2BB' : 'rgba(200,194,187,0.1)', color: changeRequest.trim() ? '#111' : 'rgba(200,194,187,0.2)', border: 'none', cursor: changeRequest.trim() ? 'pointer' : 'not-allowed', fontWeight: 500, fontFamily: 'inherit' }}>Send request</button>
@@ -4349,6 +4363,20 @@ export default function ClientPortal() {
                     type: 'cancellation',
                   }]).select().single()
                   if (created) setPendingChangeRequests(p => [created, ...p])
+                  try {
+                    await fetch('/api/notify-change-request', {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({
+                        type: 'cancellation',
+                        clientName: clientProfile?.name || accountEmail,
+                        clientEmail: accountEmail,
+                        projectTitle: selectedProject.title || '',
+                        projectId: selectedProject.id || null,
+                        message,
+                      }),
+                    })
+                  } catch (e) { console.error('notify-change-request error:', e) }
                   setShowCancelModal(false)
                   setCancellationSent(true)
                   setCancelReason('')

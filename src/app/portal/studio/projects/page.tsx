@@ -1128,9 +1128,12 @@ function ProjectsPageInner() {
     }).eq('id', project.id)
     await logProjectEvent(project.id, 'milestone', timestampField === 'delivered_at' ? 'Marked as delivered' : 'Redelivered to client', studioEmail)
 
-    // Notify the client — in-portal notification + email, both handled server-side
+    // Notify the client — in-portal notification + email, both handled
+    // server-side. The response tells us whether the email actually sent
+    // (Resend also bccs Cody a copy), so the studio gets a real confirmation
+    // here rather than just assuming the fetch succeeding means it sent.
     try {
-      await fetch('/api/notify-content-delivered', {
+      const res = await fetch('/api/notify-content-delivered', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -1142,8 +1145,17 @@ function ProjectsPageInner() {
           isRedelivery: timestampField === 'redelivered_at',
         }),
       })
+      const data = await res.json()
+      if (data.emailSent) {
+        notify(`Confirmed — ${timestampField === 'redelivered_at' ? 'update' : 'delivery'} email sent to ${project.email}`, 'success')
+      } else {
+        notify(`Project marked as delivered, but the email to ${project.email} may not have sent — check your inbox`, 'error')
+      }
       await logProjectEvent(project.id, 'email', timestampField === 'redelivered_at' ? `Update notification emailed to ${project.email}` : `Delivery notification emailed to ${project.email}`, studioEmail)
-    } catch (e) { console.error('notify-content-delivered error:', e) }
+    } catch (e) {
+      console.error('notify-content-delivered error:', e)
+      notify(`Project marked as delivered, but the email to ${project.email} may not have sent — check your inbox`, 'error')
+    }
 
     // A redelivery is the studio's own signal that requested changes have been
     // made — close out any pending revision requests for this project rather

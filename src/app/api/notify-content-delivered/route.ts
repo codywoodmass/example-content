@@ -4,6 +4,7 @@ import { emailHasAccount } from '@/lib/account'
 import { renderEmail } from '@/lib/emailTemplate'
 
 const supabase = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!)
+const STUDIO_EMAIL = 'cody@examplecontent.co.nz'
 
 export async function POST(req: NextRequest) {
   const { projectId, projectTitle, clientName, clientEmail, createdByEmail, isRedelivery } = await req.json()
@@ -69,6 +70,9 @@ export async function POST(req: NextRequest) {
       body: JSON.stringify({
         from: process.env.RESEND_FROM_EMAIL || 'Example Content <onboarding@resend.dev>',
         to: emailTarget,
+        // Cody gets a bcc of the exact email the client receives, so he can
+        // confirm from his own inbox that a delivery actually went out.
+        bcc: STUDIO_EMAIL,
         subject: isRedelivery ? `Updated content is ready — ${title}` : `Your content is ready — ${title}`,
         html: renderEmail({
           heading: isRedelivery ? 'Your updates<br/>are ready.' : 'Your content<br/>is ready.',
