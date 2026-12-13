@@ -15,6 +15,7 @@ import TimeTrackerBar from '@/components/studio/TimeTrackerBar'
 import { PACKAGE_ESTIMATES } from '@/lib/packageEstimates'
 import { fuzzySearch } from '@/lib/fuzzySearch'
 import { logProjectFieldChanges, logProjectEvent } from '@/lib/projectHistory'
+import { HOURLY_RATES, TRAVEL_RATE_PER_KM, computeSuggestedCost } from '@/lib/rateCard'
 
 function formatDate(dateStr: string | null | undefined): string {
   if (!dateStr) return '—'
@@ -88,11 +89,6 @@ function getEmbedInfo(input: string): { platform: string; embedUrl: string } | n
 type TimeEntry = { id: string; project_id: string; phase: string; hours: number; person: string | null; entry_date: string; note: string | null; created_at: string; started_at: string | null; ended_at: string | null; billable: boolean }
 type ClientOption = { id: string; name: string; email: string; phone: string | null; company: string | null; category: string; agency_id: string | null }
 const TIME_PHASES = ['Pre-Production', 'Shooting', 'Editing']
-// Cody's own rate card for the "what should I charge" calculator on the Time
-// Tracking tab — studio-only (see userRole gate), has nothing to do with what
-// was actually quoted/invoiced for the job.
-const HOURLY_RATES: Record<string, number> = { 'Pre-Production': 50, 'Shooting': 150, 'Editing': 100 }
-const TRAVEL_RATE_PER_KM = 1.17
 
 function briefTemplate(title: string): string {
   const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
@@ -181,6 +177,7 @@ type Project = {
   client_confirmed: boolean
   confirmed_at: string | null
   amount: number | null
+  pre_production_cost: number | null
   invoice_id: string | null
   attachment_urls: { name: string; url: string; size: number }[]
   archived_at: string | null
@@ -373,6 +370,7 @@ function ProjectsPageInner() {
         shooter: updatedProject.shooter || null, editor: updatedProject.editor || null,
         general_notes: updatedProject.general_notes,
         travel_km: updatedProject.travel_km === '' ? null : updatedProject.travel_km,
+        pre_production_cost: updatedProject.pre_production_cost === '' ? null : updatedProject.pre_production_cost,
       }).eq('id', updatedProject.id)
       // Merge in only the fields this function actually persists above — not
       // the whole stale updatedProject snapshot. calendar_event_id in
@@ -395,6 +393,7 @@ function ProjectsPageInner() {
         shooter: updatedProject.shooter || null, editor: updatedProject.editor || null,
         general_notes: updatedProject.general_notes,
         travel_km: updatedProject.travel_km === '' ? null : updatedProject.travel_km,
+        pre_production_cost: updatedProject.pre_production_cost === '' ? null : updatedProject.pre_production_cost,
       } : proj))
       setModalSaved(true)
       setTimeout(() => setModalSaved(false), 2000)
@@ -2168,7 +2167,18 @@ function ProjectsPageInner() {
               <div className="ec-form-grid-2" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16, marginBottom: 20 }}>
                 <div>
                   <div style={{ fontSize: 9, letterSpacing: '0.14em', textTransform: 'uppercase', color: 'rgba(200,194,187,0.35)', marginBottom: 6 }}>Amount ($)</div>
-                  {modalEditing ? <input type="number" min="0" step="0.01" value={modalProject.amount ?? ''} onChange={e => setModalProject(p => { const u = p ? { ...p, amount: e.target.value === '' ? null : parseFloat(e.target.value) } : p; if (u) triggerAutoSave(u); return u })} placeholder="0.00" style={{ background: 'rgba(200,194,187,0.04)', border: '0.5px solid rgba(200,194,187,0.15)', borderRadius: 4, padding: '8px 10px', fontSize: 12, color: '#C8C2BB', fontFamily: 'inherit', outline: 'none', width: '100%' }} /> : <div style={{ fontSize: 13, color: '#C8C2BB' }}>{modalProject.amount ? `$${modalProject.amount.toLocaleString()}` : '—'}</div>}
+                  {modalEditing ? <input type="number" min="0" step="0.01" value={modalProject.amount ?? ''} onChange={e => setModalProject(p => { const u = p ? { ...p, amount: e.target.value === '' ? null : parseFloat(e.target.value) } : p; if (u) triggerAutoSave(u); return u })} placeholder="0.00" style={{ background: 'rgba(200,194,187,0.04)', border: '0.5px solid rgba(200,194,187,0.15)', borderRadius: 4, padding: '8px 10px', fontSize: 12, color: '#C8C2BB', fontFamily: 'inherit', outline: 'none', width: '100%' }} /> : modalProject.amount ? (
+                    <div style={{ fontSize: 13, color: '#C8C2BB' }}>${modalProject.amount.toLocaleString()}</div>
+                  ) : (() => {
+                    // No price set yet — fall back to the rate-card estimate
+                    // from logged time, travel and pre-production costs,
+                    // same number the Time tracking tab's Suggested charge
+                    // box shows, so this is never just a blank dash.
+                    const estimate = computeSuggestedCost(timeEntries, modalProject.travel_km, modalProject.pre_production_cost)
+                    return estimate > 0
+                      ? <div style={{ fontSize: 13, color: 'rgba(210,175,80,0.85)' }}>~${estimate.toLocaleString(undefined, { maximumFractionDigits: 0 })} <span style={{ fontSize: 10, color: 'rgba(200,194,187,0.35)' }}>(estimated from time tracking)</span></div>
+                      : <div style={{ fontSize: 13, color: '#C8C2BB' }}>—</div>
+                  })()}
                 </div>
                 <div>
                   <div style={{ fontSize: 9, letterSpacing: '0.14em', textTransform: 'uppercase', color: 'rgba(200,194,187,0.35)', marginBottom: 6 }}>Confirmed</div>
@@ -2646,8 +2656,9 @@ function ProjectsPageInner() {
                     {userRole === 'studio' && (() => {
                       const travelKm = modalProject.travel_km ?? 0
                       const travelCost = travelKm * TRAVEL_RATE_PER_KM
+                      const preProductionCost = modalProject.pre_production_cost ?? 0
                       const phaseCosts = byPhase.map(({ phase, hours }) => ({ phase, hours, rate: HOURLY_RATES[phase] || 0, cost: hours * (HOURLY_RATES[phase] || 0) }))
-                      const suggestedTotal = phaseCosts.reduce((s, p) => s + p.cost, 0) + travelCost
+                      const suggestedTotal = phaseCosts.reduce((s, p) => s + p.cost, 0) + travelCost + preProductionCost
                       const diff = modalProject.amount != null ? modalProject.amount - suggestedTotal : null
                       return (
                         <div style={{ marginBottom: 20, background: 'rgba(210,175,80,0.05)', border: '0.5px solid rgba(210,175,80,0.2)', borderRadius: 6, padding: '14px 16px' }}>
@@ -2666,6 +2677,14 @@ function ProjectsPageInner() {
                                 km @ ${TRAVEL_RATE_PER_KM}/km
                               </span>
                               <span style={{ color: '#C8C2BB' }}>${travelCost.toLocaleString(undefined, { maximumFractionDigits: 0 })}</span>
+                            </div>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12, color: 'rgba(200,194,187,0.6)' }}>
+                              <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                                Pre-production costs — $
+                                <input type="number" min="0" step="1" value={modalProject.pre_production_cost ?? ''} onChange={e => setModalProject(p => { const u = p ? { ...p, pre_production_cost: e.target.value === '' ? null : parseFloat(e.target.value) } : p; if (u) triggerAutoSave(u); return u })} placeholder="0" style={{ width: 70, background: 'rgba(200,194,187,0.04)', border: '0.5px solid rgba(200,194,187,0.15)', borderRadius: 4, padding: '4px 6px', fontSize: 11, color: '#C8C2BB', fontFamily: 'inherit', outline: 'none' }} />
+                                <span style={{ color: 'rgba(200,194,187,0.35)' }}>flights, permits, hire, etc.</span>
+                              </span>
+                              <span style={{ color: '#C8C2BB' }}>${preProductionCost.toLocaleString(undefined, { maximumFractionDigits: 0 })}</span>
                             </div>
                           </div>
                           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', paddingTop: 10, borderTop: '0.5px solid rgba(210,175,80,0.15)' }}>

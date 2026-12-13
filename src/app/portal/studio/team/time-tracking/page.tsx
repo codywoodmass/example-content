@@ -6,8 +6,9 @@ import StudioSidebar from '../../StudioSidebar'
 import { notify, ToastHost, ConfirmHost } from '@/lib/notify'
 import { localDateKey } from '@/lib/time'
 import { useTimeTracking, mondayOf } from '@/lib/timeTracking'
+import { computeSuggestedCost } from '@/lib/rateCard'
 
-type ProjectLite = { id: string; title: string; client: string; address: string; category: string; shoot_date: string | null; archived: boolean; stage: string; amount: number | null; delivered_at: string | null }
+type ProjectLite = { id: string; title: string; client: string; address: string; category: string; shoot_date: string | null; archived: boolean; stage: string; amount: number | null; delivered_at: string | null; travel_km: number | null; pre_production_cost: number | null }
 type EntryLite = { project_id: string | null; phase: string; hours: number; entry_date: string }
 type WeekEntryLite = { person: string | null; project_id: string | null; hours: number }
 
@@ -47,7 +48,7 @@ export default function TimeTrackingPage() {
     const [projRes, entryRes, weekRes] = await Promise.all([
       // Deliberately no `.eq('archived', ...)` filter — this page's whole
       // point is a complete history, archived projects included.
-      supabase.from('projects1').select('id, title, client, address, category, shoot_date, archived, stage, amount, delivered_at'),
+      supabase.from('projects1').select('id, title, client, address, category, shoot_date, archived, stage, amount, delivered_at, travel_km, pre_production_cost'),
       supabase.from('time_entries').select('project_id, phase, hours, entry_date'),
       // Time tracking only ever belongs to Cody or Fin now — never left
       // unassigned — so `person` here is always a real name.
@@ -93,9 +94,22 @@ export default function TimeTrackingPage() {
   const propertyEditAvg = avg(editSplit.property)
   const otherEditAvg = avg(editSplit.other)
 
-  // Average hourly rate actually charged: total amount invoiced on projects
-  // that have logged Pre-Production/Shooting/Editing time, divided by that
-  // time — a blended rate rather than an average of individual job rates.
+  // A project that hasn't been priced yet uses the rate-card estimate from
+  // its own logged time (+ travel, + pre-production costs) as a stand-in
+  // $ value, instead of being treated as $0 or excluded — same number the
+  // project modal's "Suggested charge" box shows.
+  const entriesByProject: Record<string, { phase: string; hours: number }[]> = {}
+  entries.forEach(e => {
+    if (!e.project_id) return
+    ;(entriesByProject[e.project_id] ||= []).push({ phase: e.phase, hours: e.hours })
+  })
+  const effectiveAmount = (p: ProjectLite): number =>
+    p.amount ?? computeSuggestedCost(entriesByProject[p.id] || [], p.travel_km, p.pre_production_cost)
+
+  // Average hourly rate actually charged: total amount invoiced (or, for an
+  // unpriced project, its rate-card estimate) on projects that have logged
+  // Pre-Production/Shooting/Editing time, divided by that time — a blended
+  // rate rather than an average of individual job rates.
   const perProjectPPSE: Record<string, number> = {}
   entries.forEach(e => {
     if (!e.project_id || !['Pre-Production', 'Shooting', 'Editing'].includes(e.phase)) return
@@ -106,8 +120,9 @@ export default function TimeTrackingPage() {
   let projectsForRate = 0
   Object.entries(perProjectPPSE).forEach(([pid, hours]) => {
     const proj = projectById[pid]
-    if (!proj || !proj.amount || hours <= 0) return
-    revenueForRate += Number(proj.amount)
+    const amount = proj ? effectiveAmount(proj) : 0
+    if (!proj || !amount || hours <= 0) return
+    revenueForRate += amount
     hoursForRate += hours
     projectsForRate++
   })
@@ -145,7 +160,7 @@ export default function TimeTrackingPage() {
   const perClientProjectCount: Record<string, number> = {}
   projects.forEach(p => {
     const client = p.client || 'Unknown client'
-    perClientSpend[client] = (perClientSpend[client] || 0) + (Number(p.amount) || 0)
+    perClientSpend[client] = (perClientSpend[client] || 0) + effectiveAmount(p)
     perClientProjectCount[client] = (perClientProjectCount[client] || 0) + 1
   })
   const clientRows = Array.from(new Set([...Object.keys(perClientHours), ...Object.keys(perClientSpend)]))
