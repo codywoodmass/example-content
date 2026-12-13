@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { supabase } from '@/lib/supabase'
 import { notify } from '@/lib/notify'
+import { localDateKey } from '@/lib/time'
 import { STUDIO_OWNER_EMAIL, resolveTeamMemberName } from '@/lib/teamMembers'
 
 export type ActiveTimer = { id: string; project_id: string; person: string; phase: string; started_at: string }
@@ -55,12 +56,14 @@ export async function stopTimer(timer: ActiveTimer): Promise<{ error: string | n
   return { error: deleteError ? deleteError.message : null }
 }
 
-// Pre-fills the Shooting entry from the booked shoot window the moment one
-// exists, instead of making someone log it by hand after the fact — stays
-// purely additive (only fires once per project, via the "no Shooting entry
-// yet" guard) so it never clobbers an entry that's since been hand-tweaked.
+// Logs the Shooting entry from the booked shoot window, but only once the
+// shoot date has actually arrived — never for a shoot still upcoming, so
+// "hours tracked" always reflects work actually done, not work scheduled.
+// Stays purely additive (only fires once per project, via the "no Shooting
+// entry yet" guard) so it never clobbers an entry that's since been hand-tweaked.
 export async function ensureShootTimeEntry(projectId: string, shootDate: string | null | undefined, startTime: string | null | undefined, endTime: string | null | undefined) {
   if (!projectId || !shootDate || !startTime || !endTime) return
+  if (shootDate > localDateKey(new Date())) return
   const { data: existing } = await supabase.from('time_entries').select('id').eq('project_id', projectId).eq('phase', 'Shooting').limit(1)
   if (existing && existing.length > 0) return
   const [sh, sm] = startTime.split(':').map(Number)
@@ -77,6 +80,24 @@ export async function ensureShootTimeEntry(projectId: string, shootDate: string 
     entry_date: shootDate,
     note: 'Auto-logged from the booked shoot time',
   }])
+}
+
+// There's no cron/background job in this app, so a shoot that's already
+// completed only gets its hours logged once some page happens to load and
+// call this — call it from any studio page that's checked in on regularly.
+export async function sweepCompletedShoots(projects: { id: string; shoot_date?: string | null; shoot_window_start?: string | null; shoot_window_end?: string | null }[]) {
+  const today = localDateKey(new Date())
+  const due = projects.filter(p => p.shoot_date && p.shoot_date <= today && p.shoot_window_start && p.shoot_window_end)
+  if (due.length === 0) return false
+  const ids = due.map(p => p.id)
+  const { data: existing } = await supabase.from('time_entries').select('project_id').eq('phase', 'Shooting').in('project_id', ids)
+  const alreadyLogged = new Set((existing || []).map((e: any) => e.project_id))
+  const pending = due.filter(p => !alreadyLogged.has(p.id))
+  if (pending.length === 0) return false
+  for (const p of pending) {
+    await ensureShootTimeEntry(p.id, p.shoot_date, p.shoot_window_start, p.shoot_window_end)
+  }
+  return true
 }
 
 export function elapsedLabel(startedAt: string, now: number): string {

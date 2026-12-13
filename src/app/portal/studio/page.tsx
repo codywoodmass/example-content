@@ -10,7 +10,7 @@ import { notify, confirmDialog, ToastHost, ConfirmHost } from '@/lib/notify'
 import { useRouter } from 'next/navigation'
 import LoadingScreen from '@/components/public/LoadingScreen'
 import LabeledNotes from '@/components/studio/LabeledNotes'
-import { useTimeTracking, mondayOf, ensureShootTimeEntry } from '@/lib/timeTracking'
+import { useTimeTracking, mondayOf, ensureShootTimeEntry, sweepCompletedShoots } from '@/lib/timeTracking'
 import TimeTrackerBar from '@/components/studio/TimeTrackerBar'
 import RingProgress from '@/components/studio/RingProgress'
 import { parseLabeledNotes } from '@/lib/parseNotes'
@@ -836,6 +836,10 @@ export default function StudioPortal() {
     // project itself instead.
     if (vf) { const clientVf = vf.filter((f: any) => f.source !== 'studio'); setVideoFeedbackCount(clientVf.length); setVideoFeedbackList(clientVf) }
     if (projects) {
+      // No cron job in this app — a completed shoot only gets its hours
+      // logged once some studio page happens to load, so the dashboard
+      // (the page checked in on most) doubles as that trigger.
+      sweepCompletedShoots(projects).then(logged => { if (logged) loadWeeklyTimeTotals() })
       const now = new Date()
       const in14 = new Date(now.getTime() + 14 * 24 * 60 * 60 * 1000)
       setDashProjects(projects.filter((p: any) => !p.archived))

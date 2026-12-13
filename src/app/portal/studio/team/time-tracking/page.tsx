@@ -5,10 +5,10 @@ import { supabase } from '@/lib/supabase'
 import StudioSidebar from '../../StudioSidebar'
 import { notify, ToastHost, ConfirmHost } from '@/lib/notify'
 import { localDateKey } from '@/lib/time'
-import { useTimeTracking, mondayOf } from '@/lib/timeTracking'
+import { useTimeTracking, mondayOf, sweepCompletedShoots } from '@/lib/timeTracking'
 import { computeSuggestedCost } from '@/lib/rateCard'
 
-type ProjectLite = { id: string; title: string; client: string; address: string; category: string; shoot_date: string | null; archived: boolean; stage: string; amount: number | null; delivered_at: string | null; travel_km: number | null; pre_production_cost: number | null }
+type ProjectLite = { id: string; title: string; client: string; address: string; category: string; shoot_date: string | null; shoot_window_start: string | null; shoot_window_end: string | null; archived: boolean; stage: string; amount: number | null; delivered_at: string | null; travel_km: number | null; pre_production_cost: number | null }
 type EntryLite = { project_id: string | null; phase: string; hours: number; entry_date: string }
 type WeekEntryLite = { person: string | null; project_id: string | null; hours: number }
 
@@ -60,7 +60,7 @@ export default function TimeTrackingPage() {
     const [projRes, entryRes, teamRes] = await Promise.all([
       // Deliberately no `.eq('archived', ...)` filter — this page's whole
       // point is a complete history, archived projects included.
-      supabase.from('projects1').select('id, title, client, address, category, shoot_date, archived, stage, amount, delivered_at, travel_km, pre_production_cost'),
+      supabase.from('projects1').select('id, title, client, address, category, shoot_date, shoot_window_start, shoot_window_end, archived, stage, amount, delivered_at, travel_km, pre_production_cost'),
       supabase.from('time_entries').select('project_id, phase, hours, entry_date'),
       // The full active roster, not just whoever happens to have hours
       // logged already — otherwise someone with nothing tracked yet for the
@@ -75,6 +75,15 @@ export default function TimeTrackingPage() {
     setEntries(entryRes.data || [])
     setTeamRoster((teamRes.data || []).map((t: any) => t.name).filter(Boolean))
     setLoading(false)
+    // No cron job in this app, so a completed shoot only gets its hours
+    // logged once some studio page happens to load — this page is one of
+    // the ones checked in on regularly, so it doubles as that trigger.
+    const logged = await sweepCompletedShoots(projRes.data || [])
+    if (logged) {
+      const { data } = await supabase.from('time_entries').select('project_id, phase, hours, entry_date')
+      setEntries(data || [])
+      loadWeekEntries(weekOffset)
+    }
   }
 
   async function loadWeekEntries(offset: number) {

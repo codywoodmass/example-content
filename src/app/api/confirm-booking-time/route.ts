@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@supabase/supabase-js'
-import { formatTime12, nzOffset } from '@/lib/time'
+import { formatTime12, nzOffset, localDateKey } from '@/lib/time'
 import { getGoogleClients } from '@/lib/google'
 import { renderEmail } from '@/lib/emailTemplate'
 import { resolveTeamMemberName } from '@/lib/teamMembers'
@@ -63,7 +63,10 @@ export async function POST(req: NextRequest) {
   // other project-creation path — see ensureShootTimeEntry in
   // src/lib/timeTracking.ts (duplicated here since this route runs
   // server-side with the admin client, not the browser one that lib uses).
-  if (project.shoot_date && project.shoot_window_start && project.shoot_window_end) {
+  // Only once the shoot date has actually arrived — a client confirming a
+  // proposed time is almost always booking a future shoot, and hours should
+  // never show as "tracked" before the work happens.
+  if (project.shoot_date && project.shoot_window_start && project.shoot_window_end && project.shoot_date <= localDateKey(new Date())) {
     const [sh, sm] = project.shoot_window_start.split(':').map(Number)
     const [eh, em] = project.shoot_window_end.split(':').map(Number)
     const hours = Math.round(((eh + em / 60) - (sh + sm / 60)) * 100) / 100
