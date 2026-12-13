@@ -366,6 +366,16 @@ export default function StudioPortal() {
   const tracker = useTimeTracking()
   const [weeklyTimeTotals, setWeeklyTimeTotals] = useState<{ person: string; hours: number }[]>([])
   const [monthlyHours, setMonthlyHours] = useState<number | null>(null)
+  const [teamRoster, setTeamRoster] = useState<string[]>([])
+
+  // The full active roster, not just whoever happens to have hours logged
+  // already — otherwise a teammate with nothing tracked yet this week (e.g.
+  // Fin hasn't started his day) just silently disappears from the ring
+  // instead of showing at 0h.
+  async function loadTeamRoster() {
+    const { data } = await supabase.from('team1').select('name').eq('active', true)
+    setTeamRoster((data || []).map((t: any) => t.name).filter(Boolean))
+  }
 
   async function loadWeeklyTimeTotals() {
     const mondayStr = localDateKey(mondayOf(new Date()))
@@ -689,6 +699,7 @@ export default function StudioPortal() {
   useEffect(() => { if (activeView === 'finance' && userRole === 'studio') loadMonthlyHours() }, [activeView, userRole])
   useEffect(() => {
     loadWeeklyTimeTotals()
+    loadTeamRoster()
     const id = setInterval(loadWeeklyTimeTotals, 60000)
     return () => clearInterval(id)
   }, [])
@@ -1688,7 +1699,7 @@ export default function StudioPortal() {
                   )}
                   {(() => {
                     const liveFor = (person: string) => tracker.timers.find(t => t.person === person)
-                    const people = Array.from(new Set([...weeklyTimeTotals.map(w => w.person), ...tracker.timers.map(t => t.person)]))
+                    const people = Array.from(new Set([...teamRoster, ...weeklyTimeTotals.map(w => w.person), ...tracker.timers.map(t => t.person)].filter(Boolean)))
                     const WEEK_REF_HOURS = 40
                     const RING_COLORS = ['rgba(100,200,130,0.85)', 'rgba(100,150,220,0.85)', 'rgba(210,175,80,0.85)']
                     if (people.length === 0) return null

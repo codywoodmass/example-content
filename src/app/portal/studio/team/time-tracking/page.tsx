@@ -35,32 +35,55 @@ export default function TimeTrackingPage() {
   const [projects, setProjects] = useState<ProjectLite[]>([])
   const [entries, setEntries] = useState<EntryLite[]>([])
   const [weekEntries, setWeekEntries] = useState<WeekEntryLite[]>([])
+  const [teamRoster, setTeamRoster] = useState<string[]>([])
   const [projectSearch, setProjectSearch] = useState('')
   const [projectsExpanded, setProjectsExpanded] = useState(false)
   const [projectsPage, setProjectsPage] = useState(0)
+  // 0 = this week, -1 = last week, +1 = next week, etc. — lets Cody and Fin
+  // click back/forward to compare different weeks' stats.
+  const [weekOffset, setWeekOffset] = useState(0)
 
   useEffect(() => { if (authorized) loadAll() }, [authorized])
+  useEffect(() => { if (authorized) loadWeekEntries(weekOffset) }, [authorized, weekOffset])
   useEffect(() => { setProjectsExpanded(false); setProjectsPage(0) }, [projectSearch])
+
+  function weekRange(offset: number) {
+    const start = mondayOf(new Date())
+    start.setDate(start.getDate() + offset * 7)
+    const end = new Date(start)
+    end.setDate(end.getDate() + 6)
+    return { start, end }
+  }
 
   async function loadAll() {
     setLoading(true)
-    const mondayStr = localDateKey(mondayOf(new Date()))
-    const [projRes, entryRes, weekRes] = await Promise.all([
+    const [projRes, entryRes, teamRes] = await Promise.all([
       // Deliberately no `.eq('archived', ...)` filter — this page's whole
       // point is a complete history, archived projects included.
       supabase.from('projects1').select('id, title, client, address, category, shoot_date, archived, stage, amount, delivered_at, travel_km, pre_production_cost'),
       supabase.from('time_entries').select('project_id, phase, hours, entry_date'),
-      // Time tracking only ever belongs to Cody or Fin now — never left
-      // unassigned — so `person` here is always a real name.
-      supabase.from('time_entries').select('person, project_id, hours').gte('entry_date', mondayStr),
+      // The full active roster, not just whoever happens to have hours
+      // logged already — otherwise someone with nothing tracked yet for the
+      // selected week (e.g. Fin hasn't started his day) just silently
+      // disappears from the "This week" rings instead of showing at 0h.
+      supabase.from('team1').select('name').eq('active', true),
     ])
     if (projRes.error) notify('Could not load projects: ' + projRes.error.message, 'error')
     if (entryRes.error) notify('Could not load time entries: ' + entryRes.error.message, 'error')
-    if (weekRes.error) notify('Could not load this week\'s entries: ' + weekRes.error.message, 'error')
+    if (teamRes.error) notify('Could not load the team roster: ' + teamRes.error.message, 'error')
     setProjects(projRes.data || [])
     setEntries(entryRes.data || [])
-    setWeekEntries(weekRes.data || [])
+    setTeamRoster((teamRes.data || []).map((t: any) => t.name).filter(Boolean))
     setLoading(false)
+  }
+
+  async function loadWeekEntries(offset: number) {
+    const { start, end } = weekRange(offset)
+    // Time tracking only ever belongs to Cody or Fin now — never left
+    // unassigned — so `person` here is always a real name.
+    const { data, error } = await supabase.from('time_entries').select('person, project_id, hours').gte('entry_date', localDateKey(start)).lte('entry_date', localDateKey(end))
+    if (error) notify('Could not load that week\'s entries: ' + error.message, 'error')
+    setWeekEntries(data || [])
   }
 
   if (!authorized) return <main style={{ background: '#0E1014', minHeight: '100vh' }} />
@@ -189,19 +212,23 @@ export default function TimeTrackingPage() {
     ? projectRows.slice(projectsPage * PROJECT_PAGE_SIZE, projectsPage * PROJECT_PAGE_SIZE + PROJECT_PAGE_SIZE)
     : projectRows.slice(0, projectsExpanded ? PROJECT_PAGE_SIZE : PROJECT_DEFAULT_SHOWN)
 
-  const people = Array.from(new Set([...weekEntries.map(w => w.person || ''), ...tracker.timers.map(t => t.person)].filter(Boolean)))
+  const people = Array.from(new Set([...teamRoster, ...weekEntries.map(w => w.person || ''), ...tracker.timers.map(t => t.person)].filter(Boolean)))
   const liveFor = (person: string) => tracker.timers.find(t => t.person === person)
 
-  // Per-person, this week's hours broken down by which project they went
-  // to — the live timer's elapsed time (if any) is folded in as its own
-  // project slice so a ring is never missing time that's actively ticking.
+  const { start: weekStart, end: weekEnd } = weekRange(weekOffset)
+  const weekLabel = weekOffset === 0 ? 'This week' : `${weekStart.toLocaleDateString('en-NZ', { day: 'numeric', month: 'short' })} – ${weekEnd.toLocaleDateString('en-NZ', { day: 'numeric', month: 'short' })}`
+
+  // Per-person, selected week's hours broken down by which project they
+  // went to — the live timer's elapsed time (if any) is folded in as its
+  // own project slice, but only while looking at the current week; a live
+  // timer has no business padding out last week's or next week's totals.
   const weeklyBreakdownFor = (person: string) => {
     const byProject: Record<string, number> = {}
     weekEntries.filter(e => e.person === person).forEach(e => {
       const key = e.project_id ? (projectById[e.project_id]?.title || projectById[e.project_id]?.address || 'Untitled project') : 'Internal / other'
       byProject[key] = (byProject[key] || 0) + (Number(e.hours) || 0)
     })
-    const live = liveFor(person)
+    const live = weekOffset === 0 ? liveFor(person) : undefined
     if (live) {
       const liveHours = (tracker.now - new Date(live.started_at).getTime()) / 3600000
       const key = live.project_id ? (projectById[live.project_id]?.title || projectById[live.project_id]?.address || 'Untitled project') : 'Internal / other'
@@ -234,11 +261,16 @@ export default function TimeTrackingPage() {
             {/* THIS WEEK — a ring per person, segmented by which project the hours went to */}
             {people.length > 0 && (
               <div>
-                <div style={{ fontSize: 10, letterSpacing: '0.16em', textTransform: 'uppercase', color: 'rgba(200,194,187,0.28)', marginBottom: 14 }}>This week</div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 14 }}>
+                  <button onClick={() => setWeekOffset(o => o - 1)} style={{ background: 'transparent', border: '0.5px solid rgba(200,194,187,0.15)', borderRadius: 4, width: 24, height: 24, color: 'rgba(200,194,187,0.5)', cursor: 'pointer', fontFamily: 'inherit', fontSize: 12, lineHeight: 1 }}>‹</button>
+                  <div style={{ fontSize: 10, letterSpacing: '0.16em', textTransform: 'uppercase', color: 'rgba(200,194,187,0.28)' }}>{weekLabel}</div>
+                  <button onClick={() => setWeekOffset(o => o + 1)} style={{ background: 'transparent', border: '0.5px solid rgba(200,194,187,0.15)', borderRadius: 4, width: 24, height: 24, color: 'rgba(200,194,187,0.5)', cursor: 'pointer', fontFamily: 'inherit', fontSize: 12, lineHeight: 1 }}>›</button>
+                  {weekOffset !== 0 && <button onClick={() => setWeekOffset(0)} style={{ background: 'transparent', border: 'none', color: 'rgba(100,150,220,0.8)', cursor: 'pointer', fontFamily: 'inherit', fontSize: 10, letterSpacing: '0.08em', textTransform: 'uppercase' }}>Jump to this week</button>}
+                </div>
                 <div style={{ background: '#1A1F28', border: '0.5px solid rgba(200,194,187,0.09)', borderRadius: 7, padding: '22px 18px', display: 'flex', justifyContent: 'flex-start', flexWrap: 'wrap' as const, gap: 32 }}>
                   {people.map(person => {
                     const { segments, total } = weeklyBreakdownFor(person)
-                    const live = liveFor(person)
+                    const live = weekOffset === 0 ? liveFor(person) : undefined
                     const size = 108, stroke = 11
                     const r = size / 2 - stroke
                     const c = 2 * Math.PI * r
@@ -259,7 +291,7 @@ export default function TimeTrackingPage() {
                           </svg>
                           <div style={{ position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center' }}>
                             <div style={{ fontSize: 17, fontWeight: 600, color: '#fff' }}>{total.toFixed(1)}h</div>
-                            <div style={{ fontSize: 8.5, color: 'rgba(200,194,187,0.35)', marginTop: 1 }}>this week</div>
+                            <div style={{ fontSize: 8.5, color: 'rgba(200,194,187,0.35)', marginTop: 1 }}>{weekOffset === 0 ? 'this week' : 'that week'}</div>
                           </div>
                           {live && <span style={{ position: 'absolute', top: -2, right: -2, width: 9, height: 9, borderRadius: '50%', background: 'rgba(210,90,90,0.9)', boxShadow: '0 0 6px rgba(210,90,90,0.8)', border: '2px solid #1A1F28' }} />}
                         </div>
