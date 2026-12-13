@@ -268,23 +268,38 @@ export async function getGstSchedule(accessToken: string, tenantId: string): Pro
 // flow forecast needs as its starting point. Requires the balancesheet report
 // scope, which is newer than the rest of this app's Xero connection, so a
 // pre-existing connection may need reconnecting before this succeeds.
+//
+// Two things this has to be careful about to match Xero's own "cash today":
+// - Column: cells run [label, <asOf date>, <any comparison periods>...]. The
+//   figure for asOf is always Cells[1]; the LAST cell is only right when the
+//   report happens to have a single period, so it's never used here.
+// - Layout: standardLayout=true ignores any customised Balance Sheet layout set
+//   up in Xero (e.g. by an accountant), which can regroup or rename sections so
+//   "Bank" no longer means just the bank accounts.
 export async function getBankBalance(accessToken: string, tenantId: string, asOf: string): Promise<{ balance: number | null; needsReconnect: boolean }> {
-  const res = await xeroFetch(accessToken, tenantId, `/api.xro/2.0/Reports/BalanceSheet?date=${asOf}`)
+  const res = await xeroFetch(accessToken, tenantId, `/api.xro/2.0/Reports/BalanceSheet?date=${asOf}&standardLayout=true`)
   if (!res.ok) return { balance: null, needsReconnect: res.status === 403 || res.status === 401 }
   const rows: any[] = res.data?.Reports?.[0]?.Rows || []
+  const AS_OF_COL = 1
   for (const row of rows) {
-    if (row.RowType === 'Section' && /bank/i.test(row.Title || '')) {
+    if (row.RowType === 'Section' && /^bank$|bank accounts?/i.test((row.Title || '').trim())) {
       const summary = (row.Rows || []).find((r: any) => r.RowType === 'SummaryRow')
       if (summary) {
-        const amt = cellValue(summary.Cells, summary.Cells.length - 1)
+        const amt = cellValue(summary.Cells, AS_OF_COL)
         if (typeof amt === 'number') return { balance: amt, needsReconnect: false }
       }
       const sum = (row.Rows || []).filter((r: any) => r.RowType === 'Row').reduce((s: number, r: any) => {
-        const amt = cellValue(r.Cells, r.Cells.length - 1)
+        const amt = cellValue(r.Cells, AS_OF_COL)
         return s + (typeof amt === 'number' ? amt : 0)
       }, 0)
       return { balance: sum, needsReconnect: false }
     }
   }
   return { balance: null, needsReconnect: false }
+}
+
+// "Today" in the studio's timezone, as YYYY-MM-DD. The server runs in UTC, so
+// from midnight until 1pm NZ time a plain toISOString() date is still yesterday.
+export function todayInNZ(): string {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Pacific/Auckland', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date())
 }

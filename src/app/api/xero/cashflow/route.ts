@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { requireStudioUser, getValidXeroToken } from '@/lib/xero'
-import { toDateStr, getOutstandingInvoices, getGstSchedule, getBankBalance, getDraftInvoices, getRecentPayments } from '@/lib/xeroReports'
+import { toDateStr, getOutstandingInvoices, getGstSchedule, getBankBalance, getDraftInvoices, getRecentPayments, todayInNZ } from '@/lib/xeroReports'
 
 const DAY_MS = 24 * 60 * 60 * 1000
 
@@ -25,7 +25,7 @@ export async function GET(req: NextRequest) {
   // refresh-token rotation race, or Xero invalidated it directly), force a real
   // refresh and retry the whole batch once rather than quietly returning zeros.
   const fetchAll = (accessToken: string, tenantId: string) => Promise.all([
-    getBankBalance(accessToken, tenantId, toDateStr(today)),
+    getBankBalance(accessToken, tenantId, todayInNZ()),
     getOutstandingInvoices(accessToken, tenantId, 'ACCREC'),
     getOutstandingInvoices(accessToken, tenantId, 'ACCPAY'),
     getGstSchedule(accessToken, tenantId),
@@ -125,7 +125,8 @@ export async function GET(req: NextRequest) {
     connected: true,
     needsReconnect: bank.needsReconnect,
     hasBalance: bank.balance !== null,
-    asOf: toDateStr(today),
+    bankBalance: bank.balance,
+    asOf: todayInNZ(),
     weeks: weekRows,
     draftTotal: draftAr.draftTotal,
   })

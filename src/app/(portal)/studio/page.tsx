@@ -77,12 +77,12 @@ export default function StudioPortal() {
         {/* QUICK LINKS */}
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3,1fr)', gap: 10, marginBottom: 24 }}>
           {[
-            { label: 'Booking Requests', desc: 'Review and confirm new shoot requests', href: '/portal/studio/bookings' },
+            { label: 'Booking Requests', desc: 'Review and confirm new shoot requests', href: '/portal/studio#bookings' },
             { label: 'Projects', desc: 'Track active projects and milestones', href: '/portal/studio/projects' },
             { label: 'Pitch Decks', desc: 'Create and send client proposals', href: '/portal/studio/pitches' },
             { label: 'Team & Time', desc: 'Log hours and manage your team', href: '/portal/studio/team' },
             { label: 'Equipment', desc: 'Track your gear and service schedule', href: '/portal/studio/equipment' },
-            { label: 'P&L Overview', desc: 'Revenue, expenses and profit', href: '/portal/studio/finance' },
+            { label: 'P&L Overview', desc: 'Revenue, expenses and profit', href: '/portal/studio#finance' },
           ].map(({ label, desc, href }) => (
             <a key={label} href={href} style={{ background: '#1A1F28', border: '0.5px solid rgba(200,194,187,0.09)', borderRadius: 7, padding: '18px 20px', textDecoration: 'none', display: 'block', transition: 'border-color 0.15s' }}
               onMouseEnter={e => (e.currentTarget.style.borderColor = 'rgba(200,194,187,0.2)')}

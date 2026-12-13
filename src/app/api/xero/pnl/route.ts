@@ -31,37 +31,59 @@ async function getFinancialYearStart(accessToken: string, tenantId: string): Pro
 // A multi-period report has one column per month instead of one YTD column — each
 // row's Cells run [label, period1, period2, ...]. Pulls the revenue and net profit
 // totals out of that shape into a simple per-month series for the monthly chart.
+//
+// Xero returns those columns NEWEST FIRST (this month, last month, ... 11 months
+// ago). Everything downstream treats the series as oldest-first — slice(-6) for
+// "the last six months", the final entry for "this month" — so the series is put
+// into date order here, once, before it leaves the API. Without this the chart
+// showed Jan–Jun and "this month" was really January.
 function parseMonthly(reportRows: any[]) {
   const header = reportRows.find((r: any) => r.RowType === 'Header')
-  const periodLabels: string[] = (header?.Cells || []).slice(1).map((c: any) => {
+  const periodDates: (Date | null)[] = (header?.Cells || []).slice(1).map((c: any) => {
     const d = new Date(c.Value)
-    return Number.isNaN(d.getTime()) ? c.Value : d.toLocaleDateString('en-NZ', { month: 'short', year: 'numeric' })
+    return Number.isNaN(d.getTime()) ? null : d
+  })
+  const periodLabels: string[] = (header?.Cells || []).slice(1).map((c: any, i: number) => {
+    const d = periodDates[i]
+    return d ? d.toLocaleDateString('en-NZ', { month: 'short', year: 'numeric' }) : c.Value
   })
   const toNumbers = (cells: any[]) => cells.slice(1).map((c: any) => { const raw = typeof c?.Value === 'string' ? c.Value.replace(/,/g, '') : c?.Value; const n = parseFloat(raw); return Number.isFinite(n) ? n : 0 })
+  const addInto = (acc: number[], nums: number[]) => acc.length ? acc.map((v, i) => v + (nums[i] || 0)) : nums
 
   let revenueByPeriod: number[] = []
-  let netByPeriod: number[] = []
+  let costsByPeriod: number[] = []
+  let netByPeriod: number[] | null = null
+  const isNetRow = (r: any) => { const label = (r?.Cells?.[0]?.Value || '').toLowerCase(); return r?.RowType === 'Row' && (label.includes('net profit') || label.includes('net income')) }
   for (const row of reportRows) {
-    if (row.RowType === 'Section') {
-      const title = (row.Title || '').toLowerCase()
-      // A P&L can have more than one income-ish section (e.g. "Trading Income"
-      // plus a separate "Other Income" for interest etc) — sum every match
-      // instead of letting the last one found overwrite the rest, which was
-      // previously collapsing revenue down to whichever tiny section came last.
-      if (title.includes('income') || title.includes('revenue') || title.includes('trading')) {
-        const summaryRow = (row.Rows || []).find((r: any) => r.RowType === 'SummaryRow')
-        if (summaryRow) {
-          const nums = toNumbers(summaryRow.Cells)
-          revenueByPeriod = revenueByPeriod.length ? revenueByPeriod.map((v, i) => v + (nums[i] || 0)) : nums
-        }
-      }
+    if (isNetRow(row)) { netByPeriod = toNumbers(row.Cells); continue }
+    if (row.RowType !== 'Section') continue
+    const title = (row.Title || '').toLowerCase()
+    const summaryRow = (row.Rows || []).find((r: any) => r.RowType === 'SummaryRow')
+    // A P&L can have more than one income-ish section (e.g. "Trading Income"
+    // plus a separate "Other Income" for interest etc) — sum every match
+    // instead of letting the last one found overwrite the rest, which was
+    // previously collapsing revenue down to whichever tiny section came last.
+    if (title.includes('income') || title.includes('revenue') || title.includes('trading')) {
+      if (summaryRow) revenueByPeriod = addInto(revenueByPeriod, toNumbers(summaryRow.Cells))
+    } else if (title.includes('cost of') || title.includes('expense')) {
+      if (summaryRow) costsByPeriod = addInto(costsByPeriod, toNumbers(summaryRow.Cells))
     }
-    if (row.RowType === 'Row') {
-      const label = (row.Cells?.[0]?.Value || '').toLowerCase()
-      if (label.includes('net profit') || label.includes('net income')) netByPeriod = toNumbers(row.Cells)
-    }
+    // Xero puts "Net Profit" inside its own untitled Section, not as a
+    // top-level Row — it was only ever looked for at the top level, so net
+    // was always 0 and "costs" (revenue − net) silently became revenue.
+    for (const r of row.Rows || []) if (isNetRow(r)) netByPeriod = toNumbers(r.Cells)
   }
-  return periodLabels.map((label, i) => ({ label, revenue: revenueByPeriod[i] || 0, net: netByPeriod[i] || 0 }))
+  const series = periodLabels.map((label, i) => {
+    const revenue = revenueByPeriod[i] || 0
+    const costs = costsByPeriod[i] || 0
+    const net = netByPeriod ? (netByPeriod[i] || 0) : revenue - costs
+    return { label, date: periodDates[i], revenue, net }
+  })
+  // Oldest first. If Xero ever sent headers we can't parse as dates, fall back
+  // to its documented newest-first column order and just reverse it.
+  if (series.every(m => m.date)) series.sort((a, b) => a.date!.getTime() - b.date!.getTime())
+  else series.reverse()
+  return series.map(({ date, ...m }) => m)
 }
 
 // BankSummary has no periods/timeframe param (unlike ProfitAndLoss) — only

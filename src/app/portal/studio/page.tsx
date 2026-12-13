@@ -2675,7 +2675,10 @@ export default function StudioPortal() {
                       const end = new Date(now.getTime() + days * 24 * 60 * 60 * 1000)
                       return dashProjects.filter((p: any) => p.amount && p.shoot_date && new Date(p.shoot_date + 'T12:00:00') >= now && new Date(p.shoot_date + 'T12:00:00') <= end).reduce((s: number, p: any) => s + p.amount, 0)
                     }
-                    const monthlyWindow = (pnl.monthly || []).slice(-pnlMonths)
+                    // Completed months only — the last entry in pnl.monthly is the
+                    // current, part-finished month, and 2 weeks of costs would drag
+                    // the average down and understate break-even.
+                    const monthlyWindow = (pnl.monthly || []).slice(0, -1).slice(-pnlMonths)
                     const avgMonthlyExpense = monthlyWindow.length ? monthlyWindow.reduce((s: number, m: any) => s + (m.revenue - m.net), 0) / monthlyWindow.length : 0
                     const byPackage: Record<string, number> = {}
                     dashProjects.forEach((p: any) => {
@@ -2746,7 +2749,7 @@ export default function StudioPortal() {
                           {kpi('Avg revenue / shoot', `$${Math.round(avgPerShoot).toLocaleString()}`, `${shotProjects.length} shoot${shotProjects.length !== 1 ? 's' : ''} on record`)}
                           {kpi('Booked, next 30 days', `$${Math.round(bookedWithin(30)).toLocaleString()}`, 'Confirmed shoots')}
                           {kpi('Booked, next 90 days', `$${Math.round(bookedWithin(90)).toLocaleString()}`, 'Confirmed shoots')}
-                          {kpi('Break-even / month', `$${Math.round(avgMonthlyExpense).toLocaleString()}`, `Avg. costs, last ${monthlyWindow.length}mo`)}
+                          {kpi('Break-even / month', `$${Math.round(avgMonthlyExpense).toLocaleString()}`, monthlyWindow.length ? `Avg. costs, ${monthlyWindow[0].label.split(' ')[0]}–${monthlyWindow[monthlyWindow.length - 1].label.split(' ')[0]} (last ${monthlyWindow.length} full mo)` : 'No completed months yet')}
                         </div>
                         <div className="ec-form-grid-4" style={{ display: 'grid', gridTemplateColumns: 'repeat(4,1fr)', gap: 12, marginBottom: 14 }}>
                           {kpi('Avg turnaround', avgTurnaround != null ? `${avgTurnaround.toFixed(1)}d` : '—', avgTurnaround != null ? `Booking confirmed to delivery · ${turnarounds.length} project${turnarounds.length !== 1 ? 's' : ''}` : 'Not enough delivered projects yet')}
@@ -2874,7 +2877,8 @@ export default function StudioPortal() {
                     // this baseline doesn't shift just because someone clicked that elsewhere
                     // — turned into a fortnightly figure is a much closer approximation of
                     // what actually goes out most fortnights.
-                    const baselineWindow = (pnl.monthly || []).slice(-6)
+                    // Last 6 COMPLETED months (the final entry is the part-finished current month).
+                    const baselineWindow = (pnl.monthly || []).slice(0, -1).slice(-6)
                     const avgMonthlyRevenue = baselineWindow.length ? baselineWindow.reduce((s: number, m: any) => s + m.revenue, 0) / baselineWindow.length : 0
                     const avgMonthlyExpense = baselineWindow.length ? baselineWindow.reduce((s: number, m: any) => s + (m.revenue - m.net), 0) / baselineWindow.length : 0
                     const FORTNIGHTS_PER_MONTH = 30.44 / 14
