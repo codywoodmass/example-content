@@ -804,9 +804,9 @@ function ProjectsPageInner() {
 
   // Lets the studio say "received, we're on it" while a change is still in
   // progress — stored on every row in the batch so it shows next to all of
-  // them, same grouping granularity as the resolve buttons above. Deliberately
-  // no email here: per the brief, a reply just keeps the request visible as
-  // in-progress, only resolving it emails the client.
+  // them, same grouping granularity as the resolve buttons above. Sends a
+  // lighter-touch "we've seen this" email, distinct from the "it's done"
+  // email that only fires on resolve.
   const [feedbackReplyDrafts, setFeedbackReplyDrafts] = useState<Record<string, string>>({})
   const [sendingFeedbackReply, setSendingFeedbackReply] = useState<string | null>(null)
   async function replyToFeedbackGroup(ids: string[], groupKey: string) {
@@ -827,6 +827,19 @@ function ProjectsPageInner() {
         project_id: first.project_id,
         read: false,
       }])
+      try {
+        await fetch('/api/notify-feedback-reply', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            clientEmail: first.client_email,
+            clientName: first.client_name,
+            projectTitle: modalProject?.title,
+            fileName: first.file_name,
+            reply: text,
+          }),
+        })
+      } catch (e) { console.error('Feedback-reply notify error:', e) }
     }
     setFeedbackReplyDrafts(p => ({ ...p, [groupKey]: '' }))
     setSendingFeedbackReply(null)

@@ -986,6 +986,49 @@ export default function StudioPortal() {
     }
   }
 
+  // Lets the studio acknowledge a change request from this dashboard view
+  // directly, without needing to open the project — same reply/notify/email
+  // behaviour as the project page's feedback panel, stored on every row in
+  // the batch so it shows against all of them.
+  const [dashFeedbackReplyDrafts, setDashFeedbackReplyDrafts] = useState<Record<string, string>>({})
+  const [sendingDashFeedbackReply, setSendingDashFeedbackReply] = useState<string | null>(null)
+  async function replyToDashboardFeedbackGroup(ids: string[], groupKey: string) {
+    const text = (dashFeedbackReplyDrafts[groupKey] || '').trim()
+    if (!text) return
+    setSendingDashFeedbackReply(groupKey)
+    const replied_at = new Date().toISOString()
+    const { error } = await supabase.from('video_feedback').update({ reply: text, replied_at }).in('id', ids)
+    if (error) { notify('Could not save reply: ' + error.message, 'error'); setSendingDashFeedbackReply(null); return }
+    const first = videoFeedbackList.find(f => ids.includes(f.id))
+    setVideoFeedbackList(p => p.map(f => ids.includes(f.id) ? { ...f, reply: text, replied_at } : f))
+    if (first?.client_email) {
+      const project = dashProjects.find((p: any) => p.id === first.project_id)
+      await supabase.from('notifications').insert([{
+        user_email: first.client_email,
+        type: 'feedback_reply',
+        title: 'We’ve seen your feedback',
+        message: `Example Content replied to your feedback${first.file_name ? ' on "' + first.file_name + '"' : ''}.`,
+        project_id: first.project_id,
+        read: false,
+      }])
+      try {
+        await fetch('/api/notify-feedback-reply', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            clientEmail: first.client_email,
+            clientName: first.client_name,
+            projectTitle: project?.title,
+            fileName: first.file_name,
+            reply: text,
+          }),
+        })
+      } catch (e) { console.error('Feedback-reply notify error:', e) }
+    }
+    setDashFeedbackReplyDrafts(p => ({ ...p, [groupKey]: '' }))
+    setSendingDashFeedbackReply(null)
+  }
+
   async function connectGoogleCalendar() {
     setShowConnectPrompt(false)
     const res = await fetch('/api/calendar?action=auth_url')
@@ -2371,8 +2414,9 @@ export default function StudioPortal() {
                             return batchList.map((batch, i) => {
                               const first = batch[0]
                               const ids = batch.map((f: any) => f.id)
+                              const groupKey = `${first.file_id}|${first.client_email}|${first.created_at}`
                               return (
-                                <div key={`${first.file_id}|${first.client_email}|${first.created_at}`} style={{ padding: '12px 18px', borderBottom: i < batchList.length - 1 ? '0.5px solid rgba(200,194,187,0.06)' : 'none' }}>
+                                <div key={groupKey} style={{ padding: '12px 18px', borderBottom: i < batchList.length - 1 ? '0.5px solid rgba(200,194,187,0.06)' : 'none' }}>
                                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 5 }}>
                                     <div style={{ fontSize: 11, fontWeight: 500, color: '#C8C2BB' }}>
                                       {first.client_name || first.client_email}
@@ -2388,6 +2432,17 @@ export default function StudioPortal() {
                                       </div>
                                     ))}
                                   </div>
+                                  {first.reply ? (
+                                    <div style={{ marginTop: 8, paddingLeft: 10, borderLeft: '2px solid rgba(100,150,220,0.3)' }}>
+                                      <div style={{ fontSize: 9, letterSpacing: '0.06em', textTransform: 'uppercase', color: 'rgba(100,150,220,0.8)', marginBottom: 2 }}>Your reply</div>
+                                      <div style={{ fontSize: 12, color: 'rgba(200,194,187,0.7)', lineHeight: 1.5 }}>{first.reply}</div>
+                                    </div>
+                                  ) : (
+                                    <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+                                      <input value={dashFeedbackReplyDrafts[groupKey] || ''} onChange={e => setDashFeedbackReplyDrafts(p => ({ ...p, [groupKey]: e.target.value }))} placeholder="Reply — e.g. received, we're working on this..." style={{ flex: 1, background: 'rgba(200,194,187,0.04)', border: '0.5px solid rgba(200,194,187,0.1)', borderRadius: 4, padding: '7px 10px', fontSize: 12, color: '#C8C2BB', fontFamily: 'inherit', outline: 'none' }} />
+                                      <button disabled={sendingDashFeedbackReply === groupKey || !(dashFeedbackReplyDrafts[groupKey] || '').trim()} onClick={() => replyToDashboardFeedbackGroup(ids, groupKey)} style={{ fontSize: 9, letterSpacing: '0.06em', textTransform: 'uppercase', padding: '3px 10px', borderRadius: 3, border: '0.5px solid rgba(100,150,220,0.3)', color: 'rgba(100,150,220,0.9)', background: 'rgba(100,150,220,0.08)', cursor: sendingDashFeedbackReply === groupKey || !(dashFeedbackReplyDrafts[groupKey] || '').trim() ? 'not-allowed' : 'pointer', fontFamily: 'inherit', flexShrink: 0, opacity: sendingDashFeedbackReply === groupKey || !(dashFeedbackReplyDrafts[groupKey] || '').trim() ? 0.5 : 1 }}>{sendingDashFeedbackReply === groupKey ? 'Sending...' : 'Reply'}</button>
+                                    </div>
+                                  )}
                                   <div style={{ fontSize: 10, color: 'rgba(200,194,187,0.25)', marginTop: 4 }}>{new Date(first.created_at).toLocaleDateString('en-NZ', { day: 'numeric', month: 'short', year: 'numeric' })}</div>
                                 </div>
                               )
