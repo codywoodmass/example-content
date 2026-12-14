@@ -9,11 +9,17 @@ import { sunsetNzLocal, shiftTime } from '@/lib/sunset'
 import { stageLabel } from '@/lib/stages'
 import { parseLabeledNotes } from '@/lib/parseNotes'
 import { buildShootIcs, downloadIcsFile } from '@/lib/ics'
+import { PACKAGE_ESTIMATES } from '@/lib/packageEstimates'
 import { useRouter } from 'next/navigation'
 import LoadingScreen from '@/components/public/LoadingScreen'
 
 const VIDEO_FORMATS = ['1920×1080', '1080×1080', '9×16 Vertical', '4×5', '4K 3840×2160']
 const PHOTO_FORMATS = ['High-res JPEG', 'RAW Files', 'Web-res JPEG']
+const BOOKING_TIME_SLOTS = ['06:00', '06:30', '07:00', '07:30', '08:00', '08:30', '09:00', '09:30', '10:00', '10:30', '11:00', '11:30', '12:00', '13:00', '14:00', '15:00', '16:00', '17:00', '17:30', '18:00']
+// Rough duration estimate for the "does this shoot even fit" availability
+// check — commercial jobs pick a loose duration band rather than an exact
+// package, so each band maps to a representative number of hours.
+const COMMERCIAL_DURATION_HOURS: Record<string, number> = { '1–2 hours': 2, 'Half day': 4, 'Full day': 8, 'Multi-day': 8, 'Not sure yet': 2 }
 type BriefDeliverable = { id: string; name: string; quantity: number; duration: string; formats: string[]; notes: string }
 
 // Shared line-icon set — plain stroke-based SVGs instead of emoji throughout
@@ -1128,6 +1134,21 @@ export default function ClientPortal() {
   useEffect(() => { if (accountEmail && !clientEmail2) setClientEmail2(accountEmail) }, [accountEmail])
   const [draftDue, setDraftDue] = useState("")
   const [preferredTime, setPreferredTime] = useState("")
+  // Busy windows the studio already has on `preferredDate`, fetched fresh
+  // whenever the date changes — lets the time dropdown block out slots that
+  // would clash with a shoot that's already booked, instead of letting the
+  // client request a time we can't actually give them.
+  const [dayBusy, setDayBusy] = useState<{ start: string; end: string }[]>([])
+  const [checkingAvailability, setCheckingAvailability] = useState(false)
+  useEffect(() => {
+    if (!preferredDate) { setDayBusy([]); return }
+    setCheckingAvailability(true)
+    fetch(`/api/booking-availability?date=${preferredDate}`)
+      .then(res => res.json())
+      .then(data => setDayBusy(data.busy || []))
+      .catch(() => setDayBusy([]))
+      .finally(() => setCheckingAvailability(false))
+  }, [preferredDate])
   const [propertyLiveDate, setPropertyLiveDate] = useState("")
   const [shotList, setShotList] = useState("• \n• \n• \n• \n• ")
   const [propertyFeatures, setPropertyFeatures] = useState('')
@@ -1822,6 +1843,26 @@ export default function ClientPortal() {
 
   const addonTotal = selectedAddons.reduce((sum, a) => sum + a.price, 0)
   const grandTotal = (selectedShoot?.price || 0) + (selectedDel?.price || 0) + addonTotal + (selectedCat === 'property' ? travelFee : 0)
+
+  // How long this shoot will actually need, so availability checks block a
+  // time slot the shoot would run into — not just one it would start on.
+  // Property packages have a known shoot-hours benchmark; commercial jobs
+  // only pick a rough duration band, so that's mapped to an estimate instead.
+  const estimatedShootHours = selectedCat === 'property'
+    ? (PACKAGE_ESTIMATES[selectedShoot?.name]?.shootHours ?? 2)
+    : (COMMERCIAL_DURATION_HOURS[shootDuration] ?? 2)
+  const timeToMin = (t: string) => { const [h, m] = t.split(':').map(Number); return h * 60 + m }
+  const isTimeSlotBlocked = (t: string) => {
+    const start = timeToMin(t), end = start + estimatedShootHours * 60
+    return dayBusy.some(b => start < timeToMin(b.end) && timeToMin(b.start) < end)
+  }
+  const allTimeSlotsBlocked = preferredDate.length > 0 && !checkingAvailability && BOOKING_TIME_SLOTS.every(isTimeSlotBlocked)
+  // If the date, package, or duration changes out from under an already-picked
+  // time and that time no longer fits, drop it rather than silently submit a
+  // request for a slot we now know is taken.
+  useEffect(() => {
+    if (preferredTime && isTimeSlotBlocked(preferredTime)) setPreferredTime('')
+  }, [dayBusy, estimatedShootHours])
 
   const propertyShootPackages = [
     {
@@ -2755,11 +2796,14 @@ export default function ClientPortal() {
                       <label style={cLbl}>Preferred / target date</label>
                       <div style={{ display: 'flex', gap: 10 }}>
                         <input type="date" value={preferredDate} onChange={e => setPreferredDate(e.target.value)} style={{ ...cInp, flex: 1 }} />
-                        <select value={preferredTime} onChange={e => setPreferredTime(e.target.value)} style={cInp}>
-                          <option value=''>Time</option>
-                          {['06:00','06:30','07:00','07:30','08:00','08:30','09:00','09:30','10:00','10:30','11:00','11:30','12:00','13:00','14:00','15:00','16:00','17:00','17:30','18:00'].map(t => <option key={t} value={t}>{formatTime12(t)}</option>)}
+                        <select value={preferredTime} onChange={e => setPreferredTime(e.target.value)} disabled={allTimeSlotsBlocked} style={cInp}>
+                          <option value=''>{checkingAvailability ? 'Checking...' : 'Time'}</option>
+                          {BOOKING_TIME_SLOTS.map(t => <option key={t} value={t} disabled={isTimeSlotBlocked(t)}>{formatTime12(t)}{isTimeSlotBlocked(t) ? ' — unavailable' : ''}</option>)}
                         </select>
                       </div>
+                      {allTimeSlotsBlocked && (
+                        <div style={{ fontSize: 11, color: 'rgba(210,90,90,0.9)', marginTop: 4 }}>This date is fully booked for a shoot this length — please choose another date.</div>
+                      )}
                       <div style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', marginTop: 4 }} onClick={() => setDateFlexible(f => !f)}>
                         <div style={{ width: 15, height: 15, borderRadius: 3, border: `1px solid ${dateFlexible ? '#C8C2BB' : 'rgba(200,194,187,0.2)'}`, background: dateFlexible ? 'rgba(200,194,187,0.15)' : 'transparent', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>{dateFlexible && <span style={{ fontSize: 10, color: '#C8C2BB' }}>✓</span>}</div>
                         <span style={{ fontSize: 11, color: 'rgba(200,194,187,0.5)' }}>Date is flexible</span>
@@ -2925,11 +2969,14 @@ export default function ClientPortal() {
                       <label style={{ fontSize: 10, letterSpacing: '0.12em', textTransform: 'uppercase', color: '#fff' }}>Preferred shoot date</label>
                       <div style={{ display:'flex', gap:10 }}>
                         <input type="date" value={preferredDate} onChange={e => setPreferredDate(e.target.value)} style={{ background: 'rgba(200,194,187,0.04)', border: '0.5px solid rgba(200,194,187,0.09)', borderRadius: 4, padding: '9px 12px', fontSize: 12, color: '#C8C2BB', fontFamily: 'inherit', outline: 'none', flex:1 }} />
-                        <select value={preferredTime} onChange={e => setPreferredTime(e.target.value)} style={{ background: 'rgba(200,194,187,0.04)', border: '0.5px solid rgba(200,194,187,0.09)', borderRadius: 4, padding: '9px 12px', fontSize: 12, color: '#C8C2BB', fontFamily: 'inherit', outline: 'none' }}>
-                          <option value=''>Preferred time</option>
-                          {['06:00','06:30','07:00','07:30','08:00','08:30','09:00','09:30','10:00','10:30','11:00','11:30','12:00','13:00','14:00','15:00','16:00','17:00','17:30','18:00'].map(t => <option key={t} value={t}>{formatTime12(t)}</option>)}
+                        <select value={preferredTime} onChange={e => setPreferredTime(e.target.value)} disabled={allTimeSlotsBlocked} style={{ background: 'rgba(200,194,187,0.04)', border: '0.5px solid rgba(200,194,187,0.09)', borderRadius: 4, padding: '9px 12px', fontSize: 12, color: '#C8C2BB', fontFamily: 'inherit', outline: 'none' }}>
+                          <option value=''>{checkingAvailability ? 'Checking...' : 'Preferred time'}</option>
+                          {BOOKING_TIME_SLOTS.map(t => <option key={t} value={t} disabled={isTimeSlotBlocked(t)}>{formatTime12(t)}{isTimeSlotBlocked(t) ? ' — unavailable' : ''}</option>)}
                         </select>
                       </div>
+                      {allTimeSlotsBlocked && (
+                        <div style={{ fontSize: 11, color: 'rgba(210,90,90,0.9)', marginTop: 4 }}>This date is fully booked for a shoot this length — please choose another date.</div>
+                      )}
                     </div>
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                       <label style={{ fontSize: 10, letterSpacing: '0.12em', textTransform: 'uppercase', color: '#fff' }}>Property going live</label>
