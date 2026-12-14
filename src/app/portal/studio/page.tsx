@@ -3131,7 +3131,7 @@ export default function StudioPortal() {
                                       {(shootsByDate[dateStr] || []).map((proj: any, pi: number) => (
                                         <div key={pi} style={{ marginBottom: pi < (shootsByDate[dateStr] || []).length - 1 ? 8 : 0 }}>
                                           <div style={{ fontSize: 11, fontWeight: 500, color: '#C8C2BB', marginBottom: 2, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{proj.title}</div>
-                                          <div style={{ fontSize: 10, color: 'rgba(200,194,187,0.5)' }}>{proj.client}</div>
+                                          <div style={{ fontSize: 10, color: 'rgba(200,194,187,0.5)' }}>{proj.client}{proj.shoot_window_start && proj.shoot_window_end ? ` · ${formatTime12(proj.shoot_window_start)}–${formatTime12(proj.shoot_window_end)}` : ''}</div>
                                         </div>
                                       ))}
                                     </div>
@@ -3168,6 +3168,43 @@ export default function StudioPortal() {
                     </div>
                   </div>
                 </div>
+
+                {/* OTHER SHOOTS THAT DAY — the calendar dot only says a day has
+                    *something* booked; once a date's picked, show every other
+                    shoot's actual time range here so a start/end time can be
+                    chosen without double-booking, and flag it in red if the
+                    chosen range actually overlaps one. */}
+                {shootDate && (() => {
+                  const toMin = (t: string) => { const [h, m] = t.split(':').map(Number); return h * 60 + m }
+                  const sameDay = dashProjects.filter((p: any) => p.shoot_date === shootDate && p.id !== respondingToCR?.project_id)
+                  if (sameDay.length === 0) return null
+                  const chosenS = toMin(startTime), chosenE = toMin(endTime)
+                  return (
+                    <div style={{ marginBottom: 16 }}>
+                      <label style={{ fontSize: 10, letterSpacing: '0.12em', textTransform: 'uppercase', color: 'rgba(200,194,187,0.4)', marginBottom: 6, display: 'block' }}>Also booked that day</label>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                        {sameDay.map((p: any) => {
+                          const hasWindow = !!(p.shoot_window_start && p.shoot_window_end)
+                          const conflict = hasWindow && chosenS < toMin(p.shoot_window_end) && toMin(p.shoot_window_start) < chosenE
+                          return (
+                            <div key={p.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, padding: '8px 12px', borderRadius: 5, background: conflict ? 'rgba(210,90,90,0.1)' : 'rgba(200,194,187,0.03)', border: `0.5px solid ${conflict ? 'rgba(210,90,90,0.4)' : 'rgba(200,194,187,0.09)'}` }}>
+                              <div style={{ minWidth: 0 }}>
+                                <div style={{ fontSize: 11.5, color: '#C8C2BB', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' as const }}>{p.title || p.address}</div>
+                                <div style={{ fontSize: 10, color: 'rgba(200,194,187,0.45)' }}>{p.client}</div>
+                              </div>
+                              <div style={{ fontSize: 11, fontWeight: conflict ? 600 : 400, color: conflict ? 'rgba(210,90,90,0.9)' : 'rgba(200,194,187,0.5)', flexShrink: 0, whiteSpace: 'nowrap' as const }}>
+                                {hasWindow ? `${formatTime12(p.shoot_window_start)}–${formatTime12(p.shoot_window_end)}` : 'No time set'}
+                              </div>
+                            </div>
+                          )
+                        })}
+                      </div>
+                      {sameDay.some((p: any) => p.shoot_window_start && p.shoot_window_end && chosenS < toMin(p.shoot_window_end) && toMin(p.shoot_window_start) < chosenE) && (
+                        <div style={{ marginTop: 8, fontSize: 11, color: 'rgba(210,90,90,0.9)' }}>⚠ This overlaps a shoot already booked that day.</div>
+                      )}
+                    </div>
+                  )
+                })()}
 
                 {!meetingMode && !respondingToCR && (
                   <div onClick={() => setNeedsBrief(b => !b)} style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 16, cursor: 'pointer' }}>
