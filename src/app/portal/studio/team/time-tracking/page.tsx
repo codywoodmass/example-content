@@ -8,7 +8,7 @@ import { localDateKey } from '@/lib/time'
 import { useTimeTracking, mondayOf, sweepCompletedShoots } from '@/lib/timeTracking'
 import { computeSuggestedCost } from '@/lib/rateCard'
 import { xeroAuthedFetch } from '@/lib/xeroClient'
-import { breakEvenRate, jobRows, effectiveRateBy, billableSplit, capacityWeeks, type XeroMonth } from '@/lib/timeStats'
+import { breakEvenRate, jobRows, effectiveRateBy, billableSplit, capacityWeeks, weeklyProfit, type XeroMonth } from '@/lib/timeStats'
 
 type ProjectLite = { id: string; title: string; client: string; address: string; category: string; shoot_date: string | null; shoot_window_start: string | null; shoot_window_end: string | null; archived: boolean; stage: string; amount: number | null; delivered_at: string | null; travel_km: number | null; pre_production_cost: number | null; delivery_due: string | null; deliverables: string | null }
 type EntryLite = { project_id: string | null; phase: string; hours: number; entry_date: string; person: string | null; billable: boolean | null }
@@ -171,22 +171,10 @@ export default function TimeTrackingPage() {
     bucket[e.project_id] = (bucket[e.project_id] || 0) + (Number(e.hours) || 0)
   })
   const avg = (arr: number[]) => arr.length ? arr.reduce((s, n) => s + n, 0) / arr.length : null
-  const splitByCategory = (bucket: Record<string, number>) => {
-    const property: number[] = []
-    const other: number[] = []
-    Object.entries(bucket).forEach(([pid, hours]) => {
-      const proj = projectById[pid]
-      if (!proj) return
-      ;(proj.category === 'Property' ? property : other).push(hours)
-    })
-    return { property, other }
-  }
-  const shootSplit = splitByCategory(perProjectByPhase.Shooting)
-  const editSplit = splitByCategory(perProjectByPhase.Editing)
-  const propertyShootAvg = avg(shootSplit.property)
-  const otherShootAvg = avg(shootSplit.other)
-  const propertyEditAvg = avg(editSplit.property)
-  const otherEditAvg = avg(editSplit.other)
+  const shootAvg = avg(Object.values(perProjectByPhase.Shooting))
+  const editAvg = avg(Object.values(perProjectByPhase.Editing))
+  const shootJobCount = Object.keys(perProjectByPhase.Shooting).length
+  const editJobCount = Object.keys(perProjectByPhase.Editing).length
 
   // A project that hasn't been priced yet uses the rate-card estimate from
   // its own logged time (+ travel, + pre-production costs) as a stand-in
@@ -252,6 +240,8 @@ export default function TimeTrackingPage() {
     .sort((a, b) => (b.date || '').localeCompare(a.date || ''))
   const visibleJobs = showAllJobs ? jobs : jobs.slice(0, 12)
   const losingJobs = jobs.filter(j => j.profit != null && j.profit < 0).length
+  const weeklyProfitRows = costPerHour != null ? weeklyProfit(jobs, 10) : []
+  const weeklyProfitMaxAbs = Math.max(1, ...weeklyProfitRows.map(w => Math.abs(w.profit)))
 
   const quotedJobs = jobs.filter(j => j.overrun != null)
   const totalQuoted = quotedJobs.reduce((s, j) => s + (j.quotedTotal || 0), 0)
@@ -386,7 +376,7 @@ export default function TimeTrackingPage() {
         {loading ? (
           <div style={{ padding: 28, color: 'rgba(200,194,187,0.3)', fontSize: 12 }}>Loading...</div>
         ) : (
-          <div style={{ padding: 28, display: 'flex', flexDirection: 'column', gap: 28, maxWidth: 1100 }}>
+          <div style={{ padding: 28, display: 'flex', flexDirection: 'column', gap: 28 }}>
 
             {/* THIS WEEK — a ring per person, segmented by which project the hours went to */}
             {people.length > 0 && (
@@ -459,28 +449,12 @@ export default function TimeTrackingPage() {
               </div>
             )}
 
-            {/* AVERAGES — shoot and edit time kept separate, property vs. everything else, plus the blended rate charged */}
+            {/* AVERAGES — shoot and edit time across every job, plus the blended rate charged */}
             <div>
               <div style={{ fontSize: 10, letterSpacing: '0.16em', textTransform: 'uppercase', color: 'rgba(200,194,187,0.28)', marginBottom: 14 }}>Average shoot & edit time</div>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr 1fr', gap: 14, marginBottom: 14 }}>
-                <div style={{ background: '#1A1F28', border: '0.5px solid rgba(200,194,187,0.09)', borderRadius: 7, padding: '18px 20px' }}>
-                  <div style={{ fontSize: 22, fontWeight: 600, color: '#fff' }}>{propertyShootAvg !== null ? `${propertyShootAvg.toFixed(1)}h` : '—'}</div>
-                  <div style={{ fontSize: 11, color: 'rgba(200,194,187,0.4)', marginTop: 4 }}>Shoot · property{shootSplit.property.length > 0 ? ` · ${shootSplit.property.length} job${shootSplit.property.length !== 1 ? 's' : ''}` : ''}</div>
-                </div>
-                <div style={{ background: '#1A1F28', border: '0.5px solid rgba(200,194,187,0.09)', borderRadius: 7, padding: '18px 20px' }}>
-                  <div style={{ fontSize: 22, fontWeight: 600, color: '#fff' }}>{otherShootAvg !== null ? `${otherShootAvg.toFixed(1)}h` : '—'}</div>
-                  <div style={{ fontSize: 11, color: 'rgba(200,194,187,0.4)', marginTop: 4 }}>Shoot · other{shootSplit.other.length > 0 ? ` · ${shootSplit.other.length} job${shootSplit.other.length !== 1 ? 's' : ''}` : ''}</div>
-                </div>
-                <div style={{ background: '#1A1F28', border: '0.5px solid rgba(200,194,187,0.09)', borderRadius: 7, padding: '18px 20px' }}>
-                  <div style={{ fontSize: 22, fontWeight: 600, color: '#fff' }}>{propertyEditAvg !== null ? `${propertyEditAvg.toFixed(1)}h` : '—'}</div>
-                  <div style={{ fontSize: 11, color: 'rgba(200,194,187,0.4)', marginTop: 4 }}>Edit · property{editSplit.property.length > 0 ? ` · ${editSplit.property.length} job${editSplit.property.length !== 1 ? 's' : ''}` : ''}</div>
-                </div>
-                <div style={{ background: '#1A1F28', border: '0.5px solid rgba(200,194,187,0.09)', borderRadius: 7, padding: '18px 20px' }}>
-                  <div style={{ fontSize: 22, fontWeight: 600, color: '#fff' }}>{otherEditAvg !== null ? `${otherEditAvg.toFixed(1)}h` : '—'}</div>
-                  <div style={{ fontSize: 11, color: 'rgba(200,194,187,0.4)', marginTop: 4 }}>Edit · other{editSplit.other.length > 0 ? ` · ${editSplit.other.length} job${editSplit.other.length !== 1 ? 's' : ''}` : ''}</div>
-                </div>
-              </div>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 14 }}>
+              <div className="ec-form-grid-4" style={{ display: 'grid', gridTemplateColumns: 'repeat(4,1fr)', gap: 14 }}>
+                {statCard(shootAvg !== null ? `${shootAvg.toFixed(1)}h` : '—', <>Average shoot time{shootJobCount > 0 ? ` · ${shootJobCount} job${shootJobCount !== 1 ? 's' : ''}` : ''}</>)}
+                {statCard(editAvg !== null ? `${editAvg.toFixed(1)}h` : '—', <>Average edit time{editJobCount > 0 ? ` · ${editJobCount} job${editJobCount !== 1 ? 's' : ''}` : ''}</>)}
                 {statCard(avgHourlyRate !== null ? `$${avgHourlyRate.toFixed(0)}/hr` : '—', <>Average rate charged, Pre-Production + Shoot + Edit{projectsForRate > 0 ? ` · across ${projectsForRate} job${projectsForRate !== 1 ? 's' : ''}` : ''}</>, rateColor(avgHourlyRate))}
                 {breakEven
                   ? statCard(`$${breakEven.rate.toFixed(0)}/hr`, <>Break-even rate — Xero costs {money(breakEven.avgMonthlyCosts)}/mo ÷ {breakEven.avgMonthlyBillableHours.toFixed(0)} billable hrs/mo ({breakEven.fromLabel.split(' ')[0]}–{breakEven.toLabel.split(' ')[0]}). Every billable hour needs to earn at least this.</>)
@@ -557,6 +531,47 @@ export default function TimeTrackingPage() {
               )}
               <div style={{ fontSize: 10.5, color: 'rgba(200,194,187,0.3)', marginTop: 8, lineHeight: 1.6 }}>Profit = amount charged − every hour logged on the job × the break-even rate{costPerHour != null ? ` ($${costPerHour.toFixed(0)}/hr)` : ''}, i.e. the job's fair share of wages, rent, gear and every other cost in Xero. Above $0 the job made money after covering its share of running the studio.</div>
             </div>
+
+            {/* PROFIT — WEEK ON WEEK */}
+            {weeklyProfitRows.length > 0 && (
+              <div>
+                {sectionLabel('Profit — week on week')}
+                <div style={{ ...panel, padding: '20px 14px 14px', overflowX: 'auto' }}>
+                  <div style={{ display: 'flex', gap: 4, minWidth: weeklyProfitRows.length * 64 }}>
+                    {weeklyProfitRows.map((w, i) => {
+                      const chartH = 90
+                      const barH = w.profit !== 0 ? Math.max(3, (Math.abs(w.profit) / weeklyProfitMaxAbs) * chartH) : 0
+                      const color = w.profit >= 0 ? GOOD : BAD
+                      const isCurrent = i === weeklyProfitRows.length - 1
+                      return (
+                        <div key={w.start} style={{ flexShrink: 0, width: 64, display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
+                          <div style={{ height: chartH, width: '100%', display: 'flex', flexDirection: 'column', justifyContent: 'flex-end', alignItems: 'center' }}>
+                            {w.profit > 0 && (
+                              <>
+                                <div style={{ fontSize: 9.5, color, marginBottom: 3, whiteSpace: 'nowrap' as const }}>{money(w.profit)}</div>
+                                <div style={{ width: 24, height: barH, background: color, borderRadius: '4px 4px 0 0' }} />
+                              </>
+                            )}
+                          </div>
+                          <div style={{ width: '100%', height: 1, background: 'rgba(200,194,187,0.15)', flexShrink: 0 }} />
+                          <div style={{ height: chartH, width: '100%', display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
+                            {w.profit < 0 && (
+                              <>
+                                <div style={{ width: 24, height: barH, background: color, borderRadius: '0 0 4px 4px' }} />
+                                <div style={{ fontSize: 9.5, color, marginTop: 3, whiteSpace: 'nowrap' as const }}>{money(w.profit)}</div>
+                              </>
+                            )}
+                            {w.profit === 0 && <div style={{ fontSize: 9.5, color: MUTED, marginTop: 3 }}>{w.jobs > 0 ? '$0' : '—'}</div>}
+                          </div>
+                          <div style={{ fontSize: 9.5, color: isCurrent ? '#fff' : MUTED, marginTop: 8, fontWeight: isCurrent ? 600 : 400, whiteSpace: 'nowrap' as const }}>{w.label}</div>
+                        </div>
+                      )
+                    })}
+                  </div>
+                </div>
+                <div style={{ fontSize: 10.5, color: 'rgba(200,194,187,0.3)', marginTop: 8, lineHeight: 1.6 }}>Profit by the week each job shot, using the same figures as "Profit per job" above (amount charged − hours logged × the break-even rate). A week with no shoot shows a dash; a scheduled shoot that hasn't happened yet isn't counted.</div>
+              </div>
+            )}
 
             {/* QUOTED VS ACTUAL */}
             <div>

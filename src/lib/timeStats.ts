@@ -107,6 +107,31 @@ export function effectiveRateBy<K extends 'client' | 'category'>(rows: ReturnTyp
     .sort((a, b) => b.revenue - a.revenue)
 }
 
+// ── 4b. Profit, week on week ───────────────────────────────────────────────
+// Same profit math as jobRows (amount charged − hours logged × the break-even
+// rate), bucketed by the Monday of the week each job shot — so Cody can see
+// whether profit is trending up or down, not just per job. Zero-fills every
+// week in the trailing window (including ones with no shoot) so the trend
+// stays a continuous week-on-week line rather than only the weeks worked.
+export function weeklyProfit(jobs: ReturnType<typeof jobRows>, weeks = 10) {
+  const byWeek: Record<string, { revenue: number; profit: number; jobs: number }> = {}
+  jobs.filter(j => j.profit != null && j.date).forEach(j => {
+    const key = localDateKey(mondayOf(new Date(j.date + 'T12:00:00')))
+    const g = (byWeek[key] ||= { revenue: 0, profit: 0, jobs: 0 })
+    g.revenue += j.revenue
+    g.profit += j.profit || 0
+    g.jobs++
+  })
+  const thisMonday = mondayOf(new Date())
+  return Array.from({ length: weeks }, (_, i) => {
+    const d = new Date(thisMonday)
+    d.setDate(d.getDate() - (weeks - 1 - i) * 7)
+    const key = localDateKey(d)
+    const g = byWeek[key] || { revenue: 0, profit: 0, jobs: 0 }
+    return { start: key, label: d.toLocaleDateString('en-NZ', { day: 'numeric', month: 'short' }), ...g }
+  })
+}
+
 // ── 5. Billable vs. non-billable for one person in one week ───────────────
 export function billableSplit(weekEntries: StatEntry[], person: string, liveHours = 0, liveBillable = true) {
   const mine = weekEntries.filter(e => e.person === person)
