@@ -7,10 +7,17 @@ import { notify, ToastHost, ConfirmHost } from '@/lib/notify'
 import { localDateKey } from '@/lib/time'
 import { useTimeTracking, mondayOf, sweepCompletedShoots } from '@/lib/timeTracking'
 import { computeSuggestedCost } from '@/lib/rateCard'
+import { xeroAuthedFetch } from '@/lib/xeroClient'
+import { breakEvenRate, jobRows, effectiveRateBy, billableSplit, capacityWeeks, type XeroMonth } from '@/lib/timeStats'
 
-type ProjectLite = { id: string; title: string; client: string; address: string; category: string; shoot_date: string | null; shoot_window_start: string | null; shoot_window_end: string | null; archived: boolean; stage: string; amount: number | null; delivered_at: string | null; travel_km: number | null; pre_production_cost: number | null }
-type EntryLite = { project_id: string | null; phase: string; hours: number; entry_date: string }
-type WeekEntryLite = { person: string | null; project_id: string | null; hours: number }
+type ProjectLite = { id: string; title: string; client: string; address: string; category: string; shoot_date: string | null; shoot_window_start: string | null; shoot_window_end: string | null; archived: boolean; stage: string; amount: number | null; delivered_at: string | null; travel_km: number | null; pre_production_cost: number | null; delivery_due: string | null; deliverables: string | null }
+type EntryLite = { project_id: string | null; phase: string; hours: number; entry_date: string; person: string | null; billable: boolean | null }
+type WeekEntryLite = { person: string | null; project_id: string | null; hours: number; phase: string; entry_date: string; billable: boolean | null }
+
+const ENTRY_FIELDS = 'project_id, phase, hours, entry_date, person, billable'
+const DEFAULT_WEEKLY_HOURS = 40
+const CAPACITY_SETTING_KEY = 'weekly_capacity_hours'
+const money = (n: number) => `${n < 0 ? '−' : ''}$${Math.round(Math.abs(n)).toLocaleString()}`
 
 const PROJECT_PAGE_SIZE = 40
 const PROJECT_DEFAULT_SHOWN = 15
@@ -42,6 +49,15 @@ export default function TimeTrackingPage() {
   // 0 = this week, -1 = last week, +1 = next week, etc. — lets Cody and Fin
   // click back/forward to compare different weeks' stats.
   const [weekOffset, setWeekOffset] = useState(0)
+  const [quoteByProject, setQuoteByProject] = useState<Record<string, any>>({})
+  // Xero monthly P&L, oldest first; null = not loaded / Xero not connected.
+  const [xeroMonths, setXeroMonths] = useState<XeroMonth[] | null>(null)
+  const [xeroNote, setXeroNote] = useState<string | null>(null)
+  // Hours each person is available per week, editable on the page.
+  const [capacityByPerson, setCapacityByPerson] = useState<Record<string, number>>({})
+  const [editingCapacity, setEditingCapacity] = useState(false)
+  const [capacityDraft, setCapacityDraft] = useState<Record<string, string>>({})
+  const [showAllJobs, setShowAllJobs] = useState(false)
 
   useEffect(() => { if (authorized) loadAll() }, [authorized])
   useEffect(() => { if (authorized) loadWeekEntries(weekOffset) }, [authorized, weekOffset])
@@ -60,8 +76,8 @@ export default function TimeTrackingPage() {
     const [projRes, entryRes, teamRes] = await Promise.all([
       // Deliberately no `.eq('archived', ...)` filter — this page's whole
       // point is a complete history, archived projects included.
-      supabase.from('projects1').select('id, title, client, address, category, shoot_date, shoot_window_start, shoot_window_end, archived, stage, amount, delivered_at, travel_km, pre_production_cost'),
-      supabase.from('time_entries').select('project_id, phase, hours, entry_date'),
+      supabase.from('projects1').select('id, title, client, address, category, shoot_date, shoot_window_start, shoot_window_end, archived, stage, amount, delivered_at, travel_km, pre_production_cost, delivery_due, deliverables'),
+      supabase.from('time_entries').select(ENTRY_FIELDS),
       // The full active roster, not just whoever happens to have hours
       // logged already — otherwise someone with nothing tracked yet for the
       // selected week (e.g. Fin hasn't started his day) just silently
@@ -75,12 +91,15 @@ export default function TimeTrackingPage() {
     setEntries(entryRes.data || [])
     setTeamRoster((teamRes.data || []).map((t: any) => t.name).filter(Boolean))
     setLoading(false)
+    loadQuotes()
+    loadXeroMonths()
+    loadCapacity()
     // No cron job in this app, so a completed shoot only gets its hours
     // logged once some studio page happens to load — this page is one of
     // the ones checked in on regularly, so it doubles as that trigger.
     const logged = await sweepCompletedShoots(projRes.data || [])
     if (logged) {
-      const { data } = await supabase.from('time_entries').select('project_id, phase, hours, entry_date')
+      const { data } = await supabase.from('time_entries').select(ENTRY_FIELDS)
       setEntries(data || [])
       loadWeekEntries(weekOffset)
     }
@@ -90,9 +109,52 @@ export default function TimeTrackingPage() {
     const { start, end } = weekRange(offset)
     // Time tracking only ever belongs to Cody or Fin now — never left
     // unassigned — so `person` here is always a real name.
-    const { data, error } = await supabase.from('time_entries').select('person, project_id, hours').gte('entry_date', localDateKey(start)).lte('entry_date', localDateKey(end))
+    const { data, error } = await supabase.from('time_entries').select(ENTRY_FIELDS).gte('entry_date', localDateKey(start)).lte('entry_date', localDateKey(end))
     if (error) notify('Could not load that week\'s entries: ' + error.message, 'error')
     setWeekEntries(data || [])
+  }
+
+  // Quoted hours live in each quote's data JSON, linked to the project it
+  // became. The newest quote for a project wins if there's more than one.
+  async function loadQuotes() {
+    const { data, error } = await supabase.from('quotes1').select('project_id, data, created_at').not('project_id', 'is', null).order('created_at', { ascending: true })
+    if (error) { notify('Could not load quotes: ' + error.message, 'error'); return }
+    const byProject: Record<string, any> = {}
+    ;(data || []).forEach((q: any) => { if (q.project_id && q.data) byProject[q.project_id] = q.data })
+    setQuoteByProject(byProject)
+  }
+
+  async function loadXeroMonths() {
+    try {
+      const res = await xeroAuthedFetch('/api/xero/pnl?monthlyOnly=1')
+      const data = await res.json()
+      if (!data.connected) { setXeroNote('Connect Xero on the P&L Overview page to see break-even and profit figures'); return }
+      if (data.error) { setXeroNote(data.error); return }
+      setXeroMonths(data.monthly || [])
+    } catch {
+      setXeroNote("Couldn't load costs from Xero")
+    }
+  }
+
+  async function loadCapacity() {
+    const { data } = await supabase.from('studio_settings').select('value').eq('key', CAPACITY_SETTING_KEY).maybeSingle()
+    let v: any = data?.value
+    if (typeof v === 'string') { try { v = JSON.parse(v) } catch { v = null } }
+    if (v && typeof v === 'object') setCapacityByPerson(v)
+  }
+
+  async function saveCapacity() {
+    const next: Record<string, number> = {}
+    for (const [person, raw] of Object.entries(capacityDraft)) {
+      const n = parseFloat(raw)
+      if (!Number.isFinite(n) || n < 0) { notify(`Enter valid hours for ${person}`, 'error'); return }
+      next[person] = n
+    }
+    // Stored as a JSON string so it works whatever the value column's type is.
+    const { error } = await supabase.from('studio_settings').upsert({ key: CAPACITY_SETTING_KEY, value: JSON.stringify(next), updated_at: new Date().toISOString() })
+    if (error) { notify('Error saving capacity: ' + error.message, 'error'); return }
+    setCapacityByPerson(next)
+    setEditingCapacity(false)
   }
 
   if (!authorized) return <main style={{ background: '#0E1014', minHeight: '100vh' }} />
@@ -175,34 +237,49 @@ export default function TimeTrackingPage() {
     .filter(r => r.days >= 0)
     .sort((a, b) => a.deliveredAt.localeCompare(b.deliveredAt))
   const avgTurnaroundDays = avg(turnaroundRows.map(r => r.days))
-  const recentTurnaround = turnaroundRows.slice(-12)
-  const maxTurnaroundDays = Math.max(1, ...recentTurnaround.map(r => r.days))
 
-  // Per-client lifetime hours vs. spend — every hour ever logged against
-  // any of that client's projects, next to the total amount billed to them.
-  const perClientHours: Record<string, number> = {}
-  entries.forEach(e => {
-    if (!e.project_id) return
-    const proj = projectById[e.project_id]
-    if (!proj) return
-    const client = proj.client || 'Unknown client'
-    perClientHours[client] = (perClientHours[client] || 0) + (Number(e.hours) || 0)
-  })
-  const perClientSpend: Record<string, number> = {}
-  const perClientProjectCount: Record<string, number> = {}
-  projects.forEach(p => {
-    const client = p.client || 'Unknown client'
-    perClientSpend[client] = (perClientSpend[client] || 0) + effectiveAmount(p)
-    perClientProjectCount[client] = (perClientProjectCount[client] || 0) + 1
-  })
-  const clientRows = Array.from(new Set([...Object.keys(perClientHours), ...Object.keys(perClientSpend)]))
-    .map(client => {
-      const hours = perClientHours[client] || 0
-      const spend = perClientSpend[client] || 0
-      return { client, hours, spend, projectCount: perClientProjectCount[client] || 0, rate: hours > 0 ? spend / hours : null }
+  // ── Business stats (see src/lib/timeStats.ts for each formula) ──────────
+  const statEntriesByProject: Record<string, EntryLite[]> = {}
+  entries.forEach(e => { if (e.project_id) (statEntriesByProject[e.project_id] ||= []).push(e) })
+
+  // Xero's monthly series ends with the current, part-finished month — leave
+  // it out so half a month of costs doesn't skew the averages.
+  const completedXeroMonths = xeroMonths ? xeroMonths.slice(0, -1) : []
+  const breakEven = xeroMonths ? breakEvenRate(completedXeroMonths, entries) : null
+  const costPerHour = breakEven ? breakEven.rate : null
+
+  const jobs = jobRows(projects as any, statEntriesByProject as any, quoteByProject, p => effectiveAmount(p as any), costPerHour)
+    .sort((a, b) => (b.date || '').localeCompare(a.date || ''))
+  const visibleJobs = showAllJobs ? jobs : jobs.slice(0, 12)
+  const losingJobs = jobs.filter(j => j.profit != null && j.profit < 0).length
+
+  const quotedJobs = jobs.filter(j => j.overrun != null)
+  const totalQuoted = quotedJobs.reduce((s, j) => s + (j.quotedTotal || 0), 0)
+  const totalActualVsQuote = quotedJobs.reduce((s, j) => s + j.actualCore, 0)
+  const overallOverrun = totalQuoted > 0 ? (totalActualVsQuote - totalQuoted) / totalQuoted : null
+  const overrunByType = Object.values(quotedJobs.reduce((acc: Record<string, { name: string; jobs: number; quoted: number; actual: number }>, j) => {
+    const g = (acc[j.category] ||= { name: j.category, jobs: 0, quoted: 0, actual: 0 })
+    g.jobs++; g.quoted += j.quotedTotal || 0; g.actual += j.actualCore
+    return acc
+  }, {})).map(g => ({ ...g, overrun: g.quoted > 0 ? (g.actual - g.quoted) / g.quoted : null })).sort((a, b) => b.jobs - a.jobs)
+
+  const byClient = effectiveRateBy(jobs, 'client')
+  const byJobType = effectiveRateBy(jobs, 'category')
+
+  // Average editing hours per job type, from history — the fallback edit
+  // estimate for upcoming jobs that have no quote or package.
+  const avgEditByCategory: Record<string, number> = {}
+  {
+    const all: number[] = []
+    const perCat: Record<string, number[]> = {}
+    Object.entries(perProjectByPhase.Editing).forEach(([pid, h]) => {
+      const cat = projectById[pid]?.category
+      if (!cat || h <= 0) return
+      ;(perCat[cat] ||= []).push(h); all.push(h)
     })
-    .filter(r => r.hours > 0 || r.spend > 0)
-    .sort((a, b) => b.hours - a.hours)
+    Object.entries(perCat).forEach(([cat, arr]) => { avgEditByCategory[cat] = arr.reduce((s, n) => s + n, 0) / arr.length })
+    if (all.length) avgEditByCategory['*'] = all.reduce((s, n) => s + n, 0) / all.length
+  }
 
   // Per-project total across every phase, for the project list below.
   const perProjectTotal: Record<string, number> = {}
@@ -247,6 +324,50 @@ export default function TimeTrackingPage() {
     const total = segments.reduce((s, seg) => s + seg.hours, 0)
     return { segments, total }
   }
+
+  // Billable vs. non-billable for the selected week — a running timer counts
+  // (as billable when it's on a project) only while viewing this week.
+  const billableFor = (person: string) => {
+    const live = weekOffset === 0 ? liveFor(person) : undefined
+    const liveHours = live ? (tracker.now - new Date(live.started_at).getTime()) / 3600000 : 0
+    return billableSplit(weekEntries, person, liveHours, !!live?.project_id)
+  }
+
+  const capacityFor = (person: string) => capacityByPerson[person] ?? DEFAULT_WEEKLY_HOURS
+  const teamWeeklyCapacity = teamRoster.reduce((s, person) => s + capacityFor(person), 0)
+  const capacity = capacityWeeks(projects as any, statEntriesByProject as any, quoteByProject, avgEditByCategory, teamWeeklyCapacity)
+
+  const GOOD = 'rgba(100,200,130,0.9)', BAD = 'rgba(210,90,90,0.9)', MUTED = 'rgba(200,194,187,0.4)'
+  const panel = { background: '#1A1F28', border: '0.5px solid rgba(200,194,187,0.09)', borderRadius: 7 }
+  const sectionLabel = (text: string, right?: React.ReactNode) => (
+    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14 }}>
+      <div style={{ fontSize: 10, letterSpacing: '0.16em', textTransform: 'uppercase', color: 'rgba(200,194,187,0.28)' }}>{text}</div>
+      {right}
+    </div>
+  )
+  const statCard = (value: string, caption: React.ReactNode, color = '#fff') => (
+    <div style={{ ...panel, padding: '18px 20px' }}>
+      <div style={{ fontSize: 22, fontWeight: 600, color }}>{value}</div>
+      <div style={{ fontSize: 11, color: MUTED, marginTop: 4, lineHeight: 1.5 }}>{caption}</div>
+    </div>
+  )
+  // A simple table: first column flexible, the rest fixed-width and right-aligned.
+  type Col = { label: string; width: number }
+  const table = (cols: Col[], rows: { key: string; cells: React.ReactNode[]; onClick?: () => void }[], empty: string) => (
+    <div style={{ ...panel, overflow: 'hidden' }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 14, padding: '9px 18px', borderBottom: '0.5px solid rgba(200,194,187,0.06)', fontSize: 9, letterSpacing: '0.06em', textTransform: 'uppercase', color: 'rgba(200,194,187,0.3)' }}>
+        {cols.map((c, i) => <span key={c.label} style={i === 0 ? { flex: 1, minWidth: 0 } : { width: c.width, flexShrink: 0, textAlign: 'right' as const }}>{c.label}</span>)}
+      </div>
+      {rows.length === 0 && <div style={{ padding: '14px 18px', fontSize: 12, color: 'rgba(200,194,187,0.25)' }}>{empty}</div>}
+      {rows.map((r, ri) => (
+        <div key={r.key} onClick={r.onClick} style={{ display: 'flex', alignItems: 'center', gap: 14, padding: '11px 18px', borderBottom: ri < rows.length - 1 ? '0.5px solid rgba(200,194,187,0.06)' : 'none', cursor: r.onClick ? 'pointer' : 'default' }}>
+          {r.cells.map((cell, i) => <span key={i} style={i === 0 ? { flex: 1, minWidth: 0, fontSize: 12, color: '#C8C2BB', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' as const } : { width: cols[i].width, flexShrink: 0, fontSize: 11, color: MUTED, textAlign: 'right' as const }}>{cell}</span>)}
+        </div>
+      ))}
+    </div>
+  )
+  const pct = (n: number | null) => n == null ? '—' : `${n > 0 ? '+' : ''}${Math.round(n * 100)}%`
+  const rateColor = (rate: number | null) => rate == null || costPerHour == null ? MUTED : rate >= costPerHour ? GOOD : BAD
 
   return (
     <main style={{ background: '#0E1014', minHeight: '100vh', fontFamily: 'Geist, sans-serif', color: '#C8C2BB', fontSize: 13, display: 'flex' }}>
@@ -305,6 +426,18 @@ export default function TimeTrackingPage() {
                           {live && <span style={{ position: 'absolute', top: -2, right: -2, width: 9, height: 9, borderRadius: '50%', background: 'rgba(210,90,90,0.9)', boxShadow: '0 0 6px rgba(210,90,90,0.8)', border: '2px solid #1A1F28' }} />}
                         </div>
                         <div style={{ fontSize: 11, color: 'rgba(200,194,187,0.55)', textAlign: 'center' as const }}>{person}{live && <span style={{ color: 'rgba(210,90,90,0.85)', display: 'block', fontSize: 9 }}>tracking now</span>}</div>
+                        {(() => {
+                          const b = billableFor(person)
+                          if (b.billable + b.nonBillable <= 0) return null
+                          return (
+                            <div style={{ width: '100%' }}>
+                              <div style={{ display: 'flex', height: 4, borderRadius: 2, overflow: 'hidden', background: 'rgba(200,194,187,0.08)', marginBottom: 4 }}>
+                                <div style={{ width: `${(b.pct || 0) * 100}%`, background: 'rgba(100,200,130,0.7)' }} />
+                              </div>
+                              <div style={{ fontSize: 9.5, color: MUTED, textAlign: 'center' as const }}>{b.billable.toFixed(1)}h billable · {b.nonBillable.toFixed(1)}h non-billable · <span style={{ color: (b.pct || 0) >= 0.7 ? GOOD : 'rgba(210,175,80,0.9)' }}>{Math.round((b.pct || 0) * 100)}%</span></div>
+                            </div>
+                          )
+                        })()}
                         {segments.length > 0 && (
                           <div style={{ display: 'flex', flexDirection: 'column', gap: 3, width: '100%' }}>
                             {segments.slice(0, 5).map((seg, i) => {
@@ -347,62 +480,125 @@ export default function TimeTrackingPage() {
                   <div style={{ fontSize: 11, color: 'rgba(200,194,187,0.4)', marginTop: 4 }}>Edit · other{editSplit.other.length > 0 ? ` · ${editSplit.other.length} job${editSplit.other.length !== 1 ? 's' : ''}` : ''}</div>
                 </div>
               </div>
-              <div style={{ background: '#1A1F28', border: '0.5px solid rgba(200,194,187,0.09)', borderRadius: 7, padding: '18px 20px' }}>
-                <div style={{ fontSize: 22, fontWeight: 600, color: '#fff' }}>{avgHourlyRate !== null ? `$${avgHourlyRate.toFixed(0)}/hr` : '—'}</div>
-                <div style={{ fontSize: 11, color: 'rgba(200,194,187,0.4)', marginTop: 4 }}>Average rate charged, Pre-Production + Shoot + Edit{projectsForRate > 0 ? ` · across ${projectsForRate} job${projectsForRate !== 1 ? 's' : ''}` : ''}</div>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 14 }}>
+                {statCard(avgHourlyRate !== null ? `$${avgHourlyRate.toFixed(0)}/hr` : '—', <>Average rate charged, Pre-Production + Shoot + Edit{projectsForRate > 0 ? ` · across ${projectsForRate} job${projectsForRate !== 1 ? 's' : ''}` : ''}</>, rateColor(avgHourlyRate))}
+                {breakEven
+                  ? statCard(`$${breakEven.rate.toFixed(0)}/hr`, <>Break-even rate — Xero costs {money(breakEven.avgMonthlyCosts)}/mo ÷ {breakEven.avgMonthlyBillableHours.toFixed(0)} billable hrs/mo ({breakEven.fromLabel.split(' ')[0]}–{breakEven.toLabel.split(' ')[0]}). Every billable hour needs to earn at least this.</>)
+                  : statCard('—', xeroNote || (xeroMonths ? 'No billable hours logged in the last 6 completed months' : 'Loading costs from Xero...'))}
               </div>
             </div>
 
-            {/* TURNAROUND — shoot date to first delivery */}
+            {/* TURNAROUND — one figure, shoot date to first delivery */}
             {turnaroundRows.length > 0 && (
               <div>
-                <div style={{ fontSize: 10, letterSpacing: '0.16em', textTransform: 'uppercase', color: 'rgba(200,194,187,0.28)', marginBottom: 14 }}>Turnaround — shoot to delivery</div>
-                <div style={{ background: '#1A1F28', border: '0.5px solid rgba(200,194,187,0.09)', borderRadius: 7, padding: '18px 20px', display: 'flex', flexDirection: 'column', gap: 16 }}>
-                  <div>
-                    <div style={{ fontSize: 22, fontWeight: 600, color: '#fff' }}>{avgTurnaroundDays !== null ? `${avgTurnaroundDays.toFixed(1)} days` : '—'}</div>
-                    <div style={{ fontSize: 11, color: 'rgba(200,194,187,0.4)', marginTop: 4 }}>Average, across {turnaroundRows.length} delivered job{turnaroundRows.length !== 1 ? 's' : ''}</div>
-                  </div>
-                  <div style={{ display: 'flex', alignItems: 'flex-end', gap: 10, height: 120 }}>
-                    {recentTurnaround.map(r => {
-                      const barPct = Math.max(2, (r.days / maxTurnaroundDays) * 100)
-                      const label = new Date(r.deliveredAt).toLocaleDateString('en-NZ', { day: 'numeric', month: 'short' })
-                      return (
-                        <div key={r.id} title={r.title} style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'flex-end', gap: 6, height: '100%' }}>
-                          <span style={{ fontSize: 9, color: 'rgba(200,194,187,0.5)' }}>{r.days}d</span>
-                          <div style={{ width: '100%', maxWidth: 26, height: `${barPct}%`, minHeight: 2, background: 'rgba(210,175,80,0.75)', borderRadius: '3px 3px 0 0' }} />
-                          <span style={{ fontSize: 9, color: 'rgba(200,194,187,0.35)', whiteSpace: 'nowrap' as const }}>{label}</span>
-                        </div>
-                      )
-                    })}
-                  </div>
-                </div>
+                {sectionLabel('Turnaround — shoot to delivery')}
+                {statCard(avgTurnaroundDays !== null ? `${avgTurnaroundDays.toFixed(1)} days` : '—', `Average, across ${turnaroundRows.length} delivered job${turnaroundRows.length !== 1 ? 's' : ''}`)}
               </div>
             )}
 
-            {/* BY CLIENT — lifetime hours against lifetime spend */}
-            {clientRows.length > 0 && (
-              <div>
-                <div style={{ fontSize: 10, letterSpacing: '0.16em', textTransform: 'uppercase', color: 'rgba(200,194,187,0.28)', marginBottom: 14 }}>By client — hours vs. spend</div>
-                <div style={{ background: '#1A1F28', border: '0.5px solid rgba(200,194,187,0.09)', borderRadius: 7, overflow: 'hidden' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 14, padding: '9px 18px', borderBottom: '0.5px solid rgba(200,194,187,0.06)', fontSize: 9, letterSpacing: '0.06em', textTransform: 'uppercase', color: 'rgba(200,194,187,0.3)' }}>
-                    <span style={{ flex: 1, minWidth: 0 }}>Client</span>
-                    <span style={{ width: 60, flexShrink: 0, textAlign: 'right' as const }}>Jobs</span>
-                    <span style={{ width: 70, flexShrink: 0, textAlign: 'right' as const }}>Hours</span>
-                    <span style={{ width: 90, flexShrink: 0, textAlign: 'right' as const }}>Spend</span>
-                    <span style={{ width: 70, flexShrink: 0, textAlign: 'right' as const }}>$/hr</span>
-                  </div>
-                  {clientRows.map((r, i) => (
-                    <div key={r.client} style={{ display: 'flex', alignItems: 'center', gap: 14, padding: '11px 18px', borderBottom: i < clientRows.length - 1 ? '0.5px solid rgba(200,194,187,0.06)' : 'none' }}>
-                      <span style={{ flex: 1, minWidth: 0, fontSize: 12, color: '#C8C2BB', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' as const }}>{r.client}</span>
-                      <span style={{ width: 60, flexShrink: 0, fontSize: 11, color: 'rgba(200,194,187,0.4)', textAlign: 'right' as const }}>{r.projectCount}</span>
-                      <span style={{ width: 70, flexShrink: 0, fontSize: 12, fontWeight: 500, color: '#C8C2BB', textAlign: 'right' as const }}>{r.hours.toFixed(1)}h</span>
-                      <span style={{ width: 90, flexShrink: 0, fontSize: 11, color: 'rgba(200,194,187,0.4)', textAlign: 'right' as const }}>{r.spend > 0 ? `$${r.spend.toLocaleString()}` : '—'}</span>
-                      <span style={{ width: 70, flexShrink: 0, fontSize: 11, color: 'rgba(200,194,187,0.4)', textAlign: 'right' as const }}>{r.rate !== null ? `$${r.rate.toFixed(0)}` : '—'}</span>
-                    </div>
+            {/* CAPACITY — booked work vs. available hours, next 4 weeks */}
+            <div>
+              {sectionLabel('Capacity — next 4 weeks', editingCapacity ? (
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' as const }}>
+                  {teamRoster.map(person => (
+                    <label key={person} style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 11, color: MUTED }}>
+                      {person.split(' ')[0]}
+                      <input type="number" min="0" step="1" value={capacityDraft[person] ?? ''} onChange={e => setCapacityDraft(d => ({ ...d, [person]: e.target.value }))} style={{ width: 52, background: 'rgba(200,194,187,0.04)', border: '0.5px solid rgba(200,194,187,0.15)', borderRadius: 4, padding: '4px 6px', fontSize: 11, color: '#C8C2BB', fontFamily: 'inherit', outline: 'none' }} />
+                      h/wk
+                    </label>
                   ))}
+                  <button onClick={saveCapacity} style={{ fontSize: 10, letterSpacing: '0.08em', textTransform: 'uppercase', padding: '5px 10px', borderRadius: 3, background: '#C8C2BB', color: '#111', border: 'none', cursor: 'pointer', fontFamily: 'inherit' }}>Save</button>
+                  <button onClick={() => setEditingCapacity(false)} style={{ fontSize: 10, letterSpacing: '0.08em', textTransform: 'uppercase', padding: '5px 10px', borderRadius: 3, border: '0.5px solid rgba(200,194,187,0.15)', color: MUTED, background: 'transparent', cursor: 'pointer', fontFamily: 'inherit' }}>Cancel</button>
                 </div>
+              ) : (
+                <button onClick={() => { setCapacityDraft(Object.fromEntries(teamRoster.map(p => [p, String(capacityFor(p))]))); setEditingCapacity(true) }} style={{ fontSize: 10, letterSpacing: '0.08em', textTransform: 'uppercase', padding: '5px 10px', borderRadius: 3, border: '0.5px solid rgba(200,194,187,0.15)', color: 'rgba(200,194,187,0.5)', background: 'transparent', cursor: 'pointer', fontFamily: 'inherit' }}>
+                  {teamRoster.map(p => `${p.split(' ')[0]} ${capacityFor(p)}h`).join(' · ')} / week — edit
+                </button>
+              ))}
+              <div className="ec-form-grid-4" style={{ display: 'grid', gridTemplateColumns: 'repeat(4,1fr)', gap: 14 }}>
+                {capacity.map((w, i) => {
+                  const full = (w.pct || 0) >= 1, busy = (w.pct || 0) >= 0.8
+                  return (
+                    <div key={w.start} style={{ ...panel, padding: '16px 18px' }}>
+                      <div style={{ fontSize: 10, color: MUTED, marginBottom: 8 }}>{i === 0 ? 'This week' : `Week of ${w.label}`}</div>
+                      <div style={{ fontSize: 20, fontWeight: 600, color: '#fff' }}>{w.booked.toFixed(0)}h <span style={{ fontSize: 12, fontWeight: 400, color: 'rgba(200,194,187,0.35)' }}>of {w.capacity}h</span></div>
+                      <div style={{ height: 4, background: 'rgba(200,194,187,0.08)', borderRadius: 2, margin: '8px 0 6px' }}>
+                        <div style={{ height: '100%', width: `${Math.min(100, (w.pct || 0) * 100)}%`, background: full ? BAD : busy ? 'rgba(210,175,80,0.8)' : GOOD, borderRadius: 2 }} />
+                      </div>
+                      <div style={{ fontSize: 10.5, color: full ? BAD : MUTED }}>{w.free >= 0 ? `${w.free.toFixed(0)}h free` : `${Math.abs(w.free).toFixed(0)}h over`} · {w.jobs} job{w.jobs !== 1 ? 's' : ''}</div>
+                    </div>
+                  )
+                })}
               </div>
-            )}
+              <div style={{ fontSize: 10.5, color: 'rgba(200,194,187,0.3)', marginTop: 8, lineHeight: 1.6 }}>Work still to do on undelivered jobs: quoted (or package) hours minus hours already logged, with shooting in the shoot week and editing the week after (or the delivery-due week). Jobs with no quote use the booked shoot window plus your average edit time for that job type. Internal time isn't included.</div>
+            </div>
+
+            {/* PROFIT PER JOB */}
+            <div>
+              {sectionLabel(`Profit per job${losingJobs > 0 ? ` — ${losingJobs} below break-even` : ''}`, jobs.length > 12 && (
+                <button onClick={() => setShowAllJobs(v => !v)} style={{ fontSize: 10, letterSpacing: '0.08em', textTransform: 'uppercase', background: 'transparent', border: 'none', color: 'rgba(100,150,220,0.8)', cursor: 'pointer', fontFamily: 'inherit' }}>{showAllJobs ? 'Show recent' : `Show all ${jobs.length}`}</button>
+              ))}
+              {table(
+                [{ label: 'Job', width: 0 }, { label: 'Client', width: 130 }, { label: 'Charged', width: 80 }, { label: 'Hours', width: 55 }, { label: '$/hr', width: 55 }, { label: 'Profit', width: 80 }, { label: 'Margin', width: 55 }],
+                visibleJobs.map(j => ({
+                  key: j.id,
+                  onClick: () => router.push(`/portal/studio/projects?open=${j.id}`),
+                  cells: [
+                    j.title,
+                    j.client,
+                    <>{money(j.revenue)}{j.estimated && <span title="Not priced yet — rate-card estimate" style={{ color: 'rgba(210,175,80,0.8)' }}> est.</span>}</>,
+                    `${j.hours.toFixed(1)}h`,
+                    <span style={{ color: rateColor(j.rate) }}>{j.rate != null ? `$${j.rate.toFixed(0)}` : '—'}</span>,
+                    <span style={{ color: j.profit == null ? MUTED : j.profit >= 0 ? GOOD : BAD, fontWeight: 500 }}>{j.profit != null ? money(j.profit) : '—'}</span>,
+                    j.margin != null ? `${Math.round(j.margin * 100)}%` : '—',
+                  ],
+                })),
+                'No jobs with logged time yet',
+              )}
+              <div style={{ fontSize: 10.5, color: 'rgba(200,194,187,0.3)', marginTop: 8, lineHeight: 1.6 }}>Profit = amount charged − every hour logged on the job × the break-even rate{costPerHour != null ? ` ($${costPerHour.toFixed(0)}/hr)` : ''}, i.e. the job's fair share of wages, rent, gear and every other cost in Xero. Above $0 the job made money after covering its share of running the studio.</div>
+            </div>
+
+            {/* QUOTED VS ACTUAL */}
+            <div>
+              {sectionLabel('Quoted vs. actual hours')}
+              <div className="ec-form-grid-4" style={{ display: 'grid', gridTemplateColumns: 'repeat(4,1fr)', gap: 14, marginBottom: 14 }}>
+                {statCard(pct(overallOverrun), `Overall — ${totalActualVsQuote.toFixed(0)}h worked vs ${totalQuoted.toFixed(0)}h quoted, ${quotedJobs.length} job${quotedJobs.length !== 1 ? 's' : ''}`, overallOverrun == null ? '#fff' : overallOverrun > 0.1 ? BAD : GOOD)}
+                {overrunByType.slice(0, 3).map(g => statCard(pct(g.overrun), `${g.name} · ${g.actual.toFixed(0)}h vs ${g.quoted.toFixed(0)}h quoted · ${g.jobs} job${g.jobs !== 1 ? 's' : ''}`, g.overrun == null ? '#fff' : g.overrun > 0.1 ? BAD : GOOD))}
+              </div>
+              {table(
+                [{ label: 'Job', width: 0 }, { label: 'Type', width: 110 }, { label: 'Quoted', width: 70 }, { label: 'Actual', width: 70 }, { label: 'Over / under', width: 85 }, { label: 'Cost of overrun', width: 100 }],
+                quotedJobs.slice(0, showAllJobs ? undefined : 12).map(j => ({
+                  key: j.id,
+                  onClick: () => router.push(`/portal/studio/projects?open=${j.id}`),
+                  cells: [
+                    <>{j.title}{j.quoted?.source === 'package' && <span style={{ color: 'rgba(200,194,187,0.3)' }}> · package est.</span>}</>,
+                    j.category,
+                    `${(j.quotedTotal || 0).toFixed(1)}h`,
+                    `${j.actualCore.toFixed(1)}h`,
+                    <span style={{ color: (j.overrun || 0) > 0.1 ? BAD : GOOD }}>{pct(j.overrun)}</span>,
+                    costPerHour != null && j.actualCore > (j.quotedTotal || 0) ? money((j.actualCore - (j.quotedTotal || 0)) * costPerHour) : '—',
+                  ],
+                })),
+                'No jobs with a quote or package and logged time yet',
+              )}
+              <div style={{ fontSize: 10.5, color: 'rgba(200,194,187,0.3)', marginTop: 8, lineHeight: 1.6 }}>Quoted = shoot + edit + pre-production hours on the job's quote, or the standard hours for its package. Actual = Pre-Production, Shooting and Editing hours logged.</div>
+            </div>
+
+            {/* EFFECTIVE RATE — by client and by job type */}
+            {[{ title: 'Effective rate by client', rows: byClient, first: 'Client' }, { title: 'Effective rate by job type', rows: byJobType, first: 'Job type' }].map(sec => (
+              <div key={sec.title}>
+                {sectionLabel(sec.title)}
+                {table(
+                  [{ label: sec.first, width: 0 }, { label: 'Jobs', width: 50 }, { label: 'Hours', width: 65 }, { label: 'Charged', width: 90 }, { label: '$/hr', width: 60 }, { label: 'Profit', width: 85 }],
+                  sec.rows.map(r => ({
+                    key: r.name,
+                    cells: [r.name, r.jobs, `${r.hours.toFixed(1)}h`, money(r.revenue), <span style={{ color: rateColor(r.rate), fontWeight: 500 }}>{r.rate != null ? `$${r.rate.toFixed(0)}` : '—'}</span>, <span style={{ color: r.profit == null ? MUTED : r.profit >= 0 ? GOOD : BAD }}>{r.profit != null ? money(r.profit) : '—'}</span>],
+                  })),
+                  'No jobs with logged time yet',
+                )}
+              </div>
+            ))}
+            <div style={{ fontSize: 10.5, color: 'rgba(200,194,187,0.3)', marginTop: -16, lineHeight: 1.6 }}>Effective rate = amount charged ÷ all hours logged on those jobs (every phase). Green is above break-even, red below. Only jobs with time logged are counted.</div>
 
             {/* ALL PROJECTS — one line each, click through to that project's history */}
             <div>

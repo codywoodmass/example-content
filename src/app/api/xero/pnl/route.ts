@@ -83,7 +83,17 @@ function parseMonthly(reportRows: any[]) {
   // to its documented newest-first column order and just reverse it.
   if (series.every(m => m.date)) series.sort((a, b) => a.date!.getTime() - b.date!.getTime())
   else series.reverse()
-  return series.map(({ date, ...m }) => m)
+  // month ('YYYY-MM') lets the Time Tracking page line Xero's costs up
+  // against hours logged in the same calendar month.
+  return series.map(({ date, ...m }) => ({ ...m, month: date ? `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}` : null }))
+}
+
+// Just the monthly series — the Time Tracking page only needs monthly costs,
+// not the YTD breakdown, invoices or 6 cash-flow calls the Finance tab does.
+async function loadMonthlyOnly(accessToken: string, tenantId: string) {
+  const res = await xeroFetch(accessToken, tenantId, `/api.xro/2.0/Reports/ProfitAndLoss?periods=11&timeframe=MONTH`)
+  if (!res.ok) return { ok: false as const, status: res.status, data: res.data }
+  return { ok: true as const, body: { connected: true, monthly: parseMonthly(res.data?.Reports?.[0]?.Rows || []) } }
 }
 
 // BankSummary has no periods/timeframe param (unlike ProfitAndLoss) — only
@@ -218,11 +228,14 @@ export async function GET(req: NextRequest) {
   const monthsParam = parseInt(req.nextUrl.searchParams.get('months') || '6', 10)
   const months = [3, 6, 12].includes(monthsParam) ? monthsParam : 6
 
-  let result = await loadReport(token.accessToken, token.tenantId, months)
+  const monthlyOnly = req.nextUrl.searchParams.get('monthlyOnly') === '1'
+  const run = (accessToken: string, tenantId: string): Promise<any> => monthlyOnly ? loadMonthlyOnly(accessToken, tenantId) : loadReport(accessToken, tenantId, months)
+
+  let result = await run(token.accessToken, token.tenantId)
   if (!result.ok && result.status === 401) {
     token = await getValidXeroToken(auth.supabase, true)
     if (!token) return NextResponse.json({ connected: false, staleConnection: true })
-    result = await loadReport(token.accessToken, token.tenantId, months)
+    result = await run(token.accessToken, token.tenantId)
   }
   if (!result.ok) {
     const data = result.data as any

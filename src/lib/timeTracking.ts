@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { supabase } from '@/lib/supabase'
 import { notify } from '@/lib/notify'
-import { localDateKey } from '@/lib/time'
+import { localDateKey, nzLocalDateTime } from '@/lib/time'
 import { STUDIO_OWNER_EMAIL, resolveTeamMemberName } from '@/lib/teamMembers'
 
 export type ActiveTimer = { id: string; project_id: string; person: string; phase: string; started_at: string }
@@ -47,7 +47,11 @@ export async function stopTimer(timer: ActiveTimer): Promise<{ error: string | n
     phase: timer.phase,
     hours,
     person: timer.person,
-    entry_date: new Date().toISOString().split('T')[0],
+    // The NZ calendar day the work STARTED on. new Date().toISOString() gave
+    // the UTC date, which is still yesterday in NZ until 12–1pm — so every
+    // timer stopped before lunch landed on the previous day (and Monday
+    // mornings in the previous week entirely).
+    entry_date: nzLocalDateTime(timer.started_at).date,
     started_at: timer.started_at,
     ended_at: new Date().toISOString(),
   }])

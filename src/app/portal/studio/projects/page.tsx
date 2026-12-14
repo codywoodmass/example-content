@@ -6,7 +6,7 @@ import { Suspense } from 'react'
 import { supabase } from '@/lib/supabase'
 import { xeroAuthedFetch } from '@/lib/xeroClient'
 import { notify, confirmDialog, ToastHost, ConfirmHost } from '@/lib/notify'
-import { formatTime12 } from '@/lib/time'
+import { formatTime12, localDateKey } from '@/lib/time'
 import { stageLabel } from '@/lib/stages'
 import { parseLabeledNotes } from '@/lib/parseNotes'
 import LabeledNotes from '@/components/studio/LabeledNotes'
@@ -609,7 +609,7 @@ function ProjectsPageInner() {
 
   const [timeEntries, setTimeEntries] = useState<TimeEntry[]>([])
   const [teamOptions, setTeamOptions] = useState<{ name: string; email: string }[]>([])
-  const [newTimeEntry, setNewTimeEntry] = useState<{ phase: string; hours: string; person: string; entry_date: string; note: string }>({ phase: 'Editing', hours: '', person: '', entry_date: new Date().toISOString().split('T')[0], note: '' })
+  const [newTimeEntry, setNewTimeEntry] = useState<{ phase: string; hours: string; person: string; entry_date: string; note: string }>({ phase: 'Editing', hours: '', person: '', entry_date: localDateKey(new Date()), note: '' })
   const [addingTimeEntry, setAddingTimeEntry] = useState(false)
 
   useEffect(() => {
