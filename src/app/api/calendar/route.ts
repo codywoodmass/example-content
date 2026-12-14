@@ -120,6 +120,27 @@ export async function POST(req: NextRequest) {
         }
       }
     } else {
+      // No known event to patch — almost always a genuinely new booking, but
+      // occasionally a reschedule of a project whose calendar_event_id never
+      // got saved (e.g. an older booking from before that was tracked, or one
+      // created directly in Google Calendar). Left alone, that's a stray
+      // event still sitting on the old date with nothing to ever clean it up —
+      // exactly what happened when Kate's Admiral shoot moved from the 18th to
+      // the 19th and the 18th booking kept blocking that slot. Since every
+      // event this app creates uses this exact "Example Content — {title}"
+      // summary, a same-titled event elsewhere on the calendar is reliably
+      // the same project's stray old booking, not an unrelated one — remove
+      // it before creating the real one.
+      try {
+        const searchMin = new Date(`${date}T00:00:00${nzOffset(date)}`)
+        const searchMax = new Date(`${date}T00:00:00${nzOffset(date)}`)
+        searchMin.setFullYear(searchMin.getFullYear() - 1)
+        searchMax.setFullYear(searchMax.getFullYear() + 1)
+        const stray = await calendar.events.list({ calendarId: 'primary', timeMin: searchMin.toISOString(), timeMax: searchMax.toISOString(), singleEvents: true, q: title })
+        for (const ev of stray.data.items || []) {
+          if (ev.id && ev.summary === title) await calendar.events.delete({ calendarId: 'primary', eventId: ev.id, sendUpdates: 'all' })
+        }
+      } catch (e) { console.error('Stray calendar event cleanup error:', e) }
       event = await calendar.events.insert({ calendarId: 'primary', sendUpdates: 'all', requestBody })
     }
 
