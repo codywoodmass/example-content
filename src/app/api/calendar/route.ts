@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { createClient } from '@supabase/supabase-js'
 import { googleOAuthClient, getGoogleClients, isGoogleConnected, GOOGLE_SCOPES } from '@/lib/google'
 import { nzOffset } from '@/lib/time'
 
@@ -74,6 +75,24 @@ export async function POST(req: NextRequest) {
   const { title, date, startTime, endTime, clientEmail, location, description, eventId } = body
   const validClientEmail = typeof clientEmail === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clientEmail.trim()) ? clientEmail.trim() : null
 
+  // A client can add teammates to their account (the Clients page's "Team
+  // members" panel / the client portal's own invite flow) — anyone active
+  // there gets looped into the client's calendar invites too, not just the
+  // account's own login email.
+  let teamAttendees: { email: string; displayName: string }[] = []
+  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY
+  if (validClientEmail && serviceKey) {
+    try {
+      const admin = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, serviceKey)
+      const { data: members } = await admin.from('client_members').select('member_email, member_name').eq('account_email', validClientEmail).eq('status', 'active')
+      teamAttendees = (members || [])
+        .filter((m: any) => m.member_email && m.member_email.toLowerCase() !== validClientEmail.toLowerCase())
+        .map((m: any) => ({ email: m.member_email, displayName: m.member_name || 'Client team' }))
+    } catch (e) {
+      console.error('Could not load client team members for calendar invite:', e)
+    }
+  }
+
   const requestBody = {
     summary: title,
     location: location || '',
@@ -89,6 +108,7 @@ export async function POST(req: NextRequest) {
     attendees: [
       { email: 'cody@examplecontent.co.nz', displayName: 'Example Content' },
       ...(validClientEmail ? [{ email: validClientEmail, displayName: 'Client' }] : []),
+      ...teamAttendees,
     ],
     // No email override here on purpose — that's now handled by the
     // shoot-reminders cron (studio digest at ~6am NZT same day, client
