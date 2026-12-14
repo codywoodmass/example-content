@@ -64,7 +64,7 @@ export default function TimeTrackingPage() {
   const [clientRateShown, setClientRateShown] = useState(SHOW_MORE_STEP)
 
   useEffect(() => { if (authorized) loadAll() }, [authorized])
-  useEffect(() => { setProjectsExpanded(false); setProjectsPage(0) }, [projectSearch])
+  useEffect(() => { setProjectsExpanded(false); setProjectsPage(0) }, [projectSearch, granularity, periodOffset])
   useEffect(() => { setPeriodOffset(0) }, [granularity])
 
   function periodRange(g: Granularity, offset: number) {
@@ -241,24 +241,29 @@ export default function TimeTrackingPage() {
   const breakEven = xeroMonths ? breakEvenRate(completedXeroMonths, entries) : null
   const costPerHour = breakEven ? breakEven.rate : null
 
+  // The selected Year/Month/Week lens — drives the landing rings below, and
+  // scopes the per-job/per-client lists further down the page to the same
+  // window, so "this week" means the same thing everywhere on the page.
+  const { start: periodStart, end: periodEnd } = periodRange(granularity, periodOffset)
+  const periodStartKey = localDateKey(periodStart)
+  const periodEndKey = localDateKey(periodEnd)
+
   const jobs = jobRows(projects as any, statEntriesByProject as any, quoteByProject, p => effectiveAmount(p as any), costPerHour)
     .sort((a, b) => (b.date || '').localeCompare(a.date || ''))
-  const visibleJobs = jobs.slice(0, jobsShown)
-  const losingJobs = jobs.filter(j => j.profit != null && j.profit < 0).length
+  const periodJobs = jobs.filter(j => j.date && j.date >= periodStartKey && j.date <= periodEndKey)
+  const visibleJobs = periodJobs.slice(0, jobsShown)
+  const losingJobs = periodJobs.filter(j => j.profit != null && j.profit < 0).length
+  // Keeps its own fixed 10-week trailing window regardless of the page's
+  // Year/Month/Week selector.
   const weeklyProfitRows = costPerHour != null ? weeklyProfit(jobs, 10) : []
   const weeklyProfitMaxAbs = Math.max(1, ...weeklyProfitRows.map(w => Math.abs(w.profit)))
 
-  const quotedJobs = jobs.filter(j => j.overrun != null)
+  const quotedJobs = periodJobs.filter(j => j.overrun != null)
   const totalQuoted = quotedJobs.reduce((s, j) => s + (j.quotedTotal || 0), 0)
   const totalActualVsQuote = quotedJobs.reduce((s, j) => s + j.actualCore, 0)
   const overallOverrun = totalQuoted > 0 ? (totalActualVsQuote - totalQuoted) / totalQuoted : null
-  const overrunByType = Object.values(quotedJobs.reduce((acc: Record<string, { name: string; jobs: number; quoted: number; actual: number }>, j) => {
-    const g = (acc[j.category] ||= { name: j.category, jobs: 0, quoted: 0, actual: 0 })
-    g.jobs++; g.quoted += j.quotedTotal || 0; g.actual += j.actualCore
-    return acc
-  }, {})).map(g => ({ ...g, overrun: g.quoted > 0 ? (g.actual - g.quoted) / g.quoted : null })).sort((a, b) => b.jobs - a.jobs)
 
-  const byClient = effectiveRateBy(jobs, 'client')
+  const byClient = effectiveRateBy(periodJobs, 'client')
   const byJobType = effectiveRateBy(jobs, 'category')
 
   // Average editing hours per job type, from history — the fallback edit
@@ -282,6 +287,7 @@ export default function TimeTrackingPage() {
 
   const projectRows = [...projects]
     .filter(p => {
+      if (!p.shoot_date || p.shoot_date < periodStartKey || p.shoot_date > periodEndKey) return false
       if (!projectSearch.trim()) return true
       const q = projectSearch.toLowerCase()
       return (p.title || '').toLowerCase().includes(q) || (p.client || '').toLowerCase().includes(q) || (p.address || '').toLowerCase().includes(q)
@@ -296,9 +302,6 @@ export default function TimeTrackingPage() {
   // The rings default to the whole year so the landing view reads as "time
   // tracking overall", with month and week available as drill-downs — all
   // three share the same entries array, just filtered to a different range.
-  const { start: periodStart, end: periodEnd } = periodRange(granularity, periodOffset)
-  const periodStartKey = localDateKey(periodStart)
-  const periodEndKey = localDateKey(periodEnd)
   const periodEntries = entries.filter(e => e.entry_date >= periodStartKey && e.entry_date <= periodEndKey)
   const isCurrentPeriod = periodOffset === 0
   const periodWord = granularity === 'week' ? 'week' : granularity === 'month' ? 'month' : 'year'
@@ -428,6 +431,7 @@ export default function TimeTrackingPage() {
                     ))}
                   </div>
                 </div>
+                {granularity !== 'year' && (
                 <div style={{ background: '#1A1F28', border: '0.5px solid rgba(200,194,187,0.09)', borderRadius: 7, padding: '22px 18px', display: 'flex', justifyContent: 'center', flexWrap: 'wrap' as const, gap: 32 }}>
                   {people.map(person => {
                     const { segments, total } = periodBreakdownFor(person)
@@ -457,7 +461,7 @@ export default function TimeTrackingPage() {
                           {live && <span style={{ position: 'absolute', top: -2, right: -2, width: 9, height: 9, borderRadius: '50%', background: 'rgba(210,90,90,0.9)', boxShadow: '0 0 6px rgba(210,90,90,0.8)', border: '2px solid #1A1F28' }} />}
                         </div>
                         <div style={{ fontSize: 11, color: 'rgba(200,194,187,0.55)', textAlign: 'center' as const }}>{person}{live && <span style={{ color: 'rgba(210,90,90,0.85)', display: 'block', fontSize: 9 }}>tracking now</span>}</div>
-                        {granularity !== 'year' && (() => {
+                        {(() => {
                           const b = billableFor(person)
                           if (b.billable + b.nonBillable <= 0) return null
                           return (
@@ -487,6 +491,7 @@ export default function TimeTrackingPage() {
                     )
                   })}
                 </div>
+                )}
               </div>
             )}
 
@@ -548,54 +553,58 @@ export default function TimeTrackingPage() {
               <div style={{ fontSize: 10.5, color: 'rgba(200,194,187,0.3)', marginTop: 8, lineHeight: 1.6 }}>Work still to do on undelivered jobs: quoted (or package) hours minus hours already logged, with shooting in the shoot week and editing the week after (or the delivery-due week). Jobs with no quote use the booked shoot window plus your average edit time for that job type. Internal time isn't included.</div>
             </div>
 
-            {/* PROFIT — WEEK ON WEEK */}
-            {weeklyProfitRows.length > 0 && (
-              <div style={{ maxWidth: 760 }}>
-                {sectionLabel('Profit — week on week')}
-                <div style={{ ...panel, padding: '22px 20px 16px', overflowX: 'auto' }}>
-                  <div style={{ display: 'flex', gap: 10, minWidth: weeklyProfitRows.length * 50 }}>
-                    {weeklyProfitRows.map((w, i) => {
-                      const chartH = 96
-                      const barH = w.profit !== 0 ? Math.max(3, (Math.abs(w.profit) / weeklyProfitMaxAbs) * chartH) : 0
-                      const color = w.profit >= 0 ? GOOD : BAD
-                      const isCurrent = i === weeklyProfitRows.length - 1
-                      return (
-                        <div key={w.start} style={{ flex: 1, minWidth: 50, display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
-                          <div style={{ height: chartH, width: '100%', display: 'flex', flexDirection: 'column', justifyContent: 'flex-end', alignItems: 'center' }}>
-                            {w.profit > 0 && (
-                              <>
-                                <div style={{ fontSize: 10, color, marginBottom: 4, whiteSpace: 'nowrap' as const }}>{money(w.profit)}</div>
-                                <div style={{ width: 28, height: barH, background: color, borderRadius: '4px 4px 0 0' }} />
-                              </>
-                            )}
-                          </div>
-                          <div style={{ width: '100%', height: 1, background: 'rgba(200,194,187,0.18)', flexShrink: 0 }} />
-                          <div style={{ height: chartH, width: '100%', display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
-                            {w.profit < 0 && (
-                              <>
-                                <div style={{ width: 28, height: barH, background: color, borderRadius: '0 0 4px 4px' }} />
-                                <div style={{ fontSize: 10, color, marginTop: 4, whiteSpace: 'nowrap' as const }}>{money(w.profit)}</div>
-                              </>
-                            )}
-                            {w.profit === 0 && <div style={{ fontSize: 10, color: MUTED, marginTop: 4 }}>{w.jobs > 0 ? '$0' : '—'}</div>}
-                          </div>
-                          <div style={{ fontSize: 9.5, color: isCurrent ? '#fff' : MUTED, marginTop: 10, fontWeight: isCurrent ? 600 : 400, whiteSpace: 'nowrap' as const }}>{w.label}</div>
-                        </div>
-                      )
-                    })}
+            {/* PROFIT — WEEK ON WEEK, with the quoted-vs-actual overall figure alongside it */}
+            {(weeklyProfitRows.length > 0 || quotedJobs.length > 0) && (
+              <div style={{ display: 'flex', gap: 20, flexWrap: 'wrap' as const, alignItems: 'flex-start' }}>
+                {weeklyProfitRows.length > 0 && (
+                  <div style={{ flex: '1 1 500px', minWidth: 0, maxWidth: 760 }}>
+                    {sectionLabel('Profit — week on week')}
+                    <div style={{ ...panel, padding: '22px 20px 16px', overflowX: 'auto' }}>
+                      <div style={{ display: 'flex', gap: 10, minWidth: weeklyProfitRows.length * 50 }}>
+                        {weeklyProfitRows.map((w, i) => {
+                          const chartH = 96
+                          const barH = w.profit !== 0 ? Math.max(3, (Math.abs(w.profit) / weeklyProfitMaxAbs) * chartH) : 0
+                          const color = w.profit >= 0 ? GOOD : BAD
+                          const isCurrent = i === weeklyProfitRows.length - 1
+                          return (
+                            <div key={w.start} style={{ flex: 1, minWidth: 50, display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
+                              <div style={{ height: chartH, width: '100%', display: 'flex', flexDirection: 'column', justifyContent: 'flex-end', alignItems: 'center' }}>
+                                {w.profit > 0 && (
+                                  <>
+                                    <div style={{ fontSize: 10, color, marginBottom: 4, whiteSpace: 'nowrap' as const }}>{money(w.profit)}</div>
+                                    <div style={{ width: 28, height: barH, background: color, borderRadius: '4px 4px 0 0' }} />
+                                  </>
+                                )}
+                              </div>
+                              <div style={{ width: '100%', height: 1, background: 'rgba(200,194,187,0.18)', flexShrink: 0 }} />
+                              <div style={{ height: chartH, width: '100%', display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
+                                {w.profit < 0 && (
+                                  <>
+                                    <div style={{ width: 28, height: barH, background: color, borderRadius: '0 0 4px 4px' }} />
+                                    <div style={{ fontSize: 10, color, marginTop: 4, whiteSpace: 'nowrap' as const }}>{money(w.profit)}</div>
+                                  </>
+                                )}
+                                {w.profit === 0 && <div style={{ fontSize: 10, color: MUTED, marginTop: 4 }}>{w.jobs > 0 ? '$0' : '—'}</div>}
+                              </div>
+                              <div style={{ fontSize: 9.5, color: isCurrent ? '#fff' : MUTED, marginTop: 10, fontWeight: isCurrent ? 600 : 400, whiteSpace: 'nowrap' as const }}>{w.label}</div>
+                            </div>
+                          )
+                        })}
+                      </div>
+                    </div>
+                    <div style={{ fontSize: 10.5, color: 'rgba(200,194,187,0.3)', marginTop: 8, lineHeight: 1.6 }}>Profit by the week each job shot, using the same figures as "Profit per job" below (amount charged − hours logged × the break-even rate). A week with no shoot shows a dash; a scheduled shoot that hasn't happened yet isn't counted.</div>
                   </div>
+                )}
+                <div style={{ flex: '0 1 230px', minWidth: 200 }}>
+                  {sectionLabel('Quoted vs. actual', <span style={{ fontSize: 10, color: 'rgba(200,194,187,0.35)' }}>{periodLabel}</span>)}
+                  {statCard(pct(overallOverrun), `${totalActualVsQuote.toFixed(0)}h worked vs ${totalQuoted.toFixed(0)}h quoted, ${quotedJobs.length} job${quotedJobs.length !== 1 ? 's' : ''}`, overallOverrun == null ? '#fff' : overallOverrun > 0.1 ? BAD : GOOD)}
                 </div>
-                <div style={{ fontSize: 10.5, color: 'rgba(200,194,187,0.3)', marginTop: 8, lineHeight: 1.6 }}>Profit by the week each job shot, using the same figures as "Profit per job" below (amount charged − hours logged × the break-even rate). A week with no shoot shows a dash; a scheduled shoot that hasn't happened yet isn't counted.</div>
               </div>
             )}
 
-            {/* QUOTED VS ACTUAL */}
+            {/* QUOTED VS ACTUAL — job list */}
             <div>
-              {sectionLabel('Quoted vs. actual hours')}
-              <div className="ec-form-grid-4" style={{ display: 'grid', gridTemplateColumns: `repeat(${1 + overrunByType.slice(0, 3).length},1fr)`, gap: 14, marginBottom: 14 }}>
-                {statCard(pct(overallOverrun), `Overall — ${totalActualVsQuote.toFixed(0)}h worked vs ${totalQuoted.toFixed(0)}h quoted, ${quotedJobs.length} job${quotedJobs.length !== 1 ? 's' : ''}`, overallOverrun == null ? '#fff' : overallOverrun > 0.1 ? BAD : GOOD)}
-                {overrunByType.slice(0, 3).map(g => statCard(pct(g.overrun), `${g.name} · ${g.actual.toFixed(0)}h vs ${g.quoted.toFixed(0)}h quoted · ${g.jobs} job${g.jobs !== 1 ? 's' : ''}`, g.overrun == null ? '#fff' : g.overrun > 0.1 ? BAD : GOOD))}
-              </div>
+              {sectionLabel('Quoted vs. actual hours', <span style={{ fontSize: 10, color: 'rgba(200,194,187,0.35)' }}>{periodLabel}</span>)}
               {table(
                 [{ label: 'Job', width: 0 }, { label: 'Type', width: 110 }, { label: 'Quoted', width: 70 }, { label: 'Actual', width: 70 }, { label: 'Over / under', width: 85 }, { label: 'Cost of overrun', width: 100 }],
                 quotedJobs.slice(0, quotedShown).map(j => ({
@@ -632,7 +641,7 @@ export default function TimeTrackingPage() {
 
             {/* PROFIT PER JOB */}
             <div>
-              {sectionLabel(`Profit per job${losingJobs > 0 ? ` — ${losingJobs} below break-even` : ''}`)}
+              {sectionLabel(`Profit per job${losingJobs > 0 ? ` — ${losingJobs} below break-even` : ''}`, <span style={{ fontSize: 10, color: 'rgba(200,194,187,0.35)' }}>{periodLabel}</span>)}
               {table(
                 [{ label: 'Job', width: 0 }, { label: 'Client', width: 130 }, { label: 'Charged', width: 80 }, { label: 'Hours', width: 55 }, { label: '$/hr', width: 55 }, { label: 'Profit', width: 80 }, { label: 'Margin', width: 55 }],
                 visibleJobs.map(j => ({
@@ -650,13 +659,13 @@ export default function TimeTrackingPage() {
                 })),
                 'No jobs with logged time yet',
               )}
-              {showMoreRow(jobs.length, jobsShown, setJobsShown, 'jobs')}
+              {showMoreRow(periodJobs.length, jobsShown, setJobsShown, 'jobs')}
               <div style={{ fontSize: 10.5, color: 'rgba(200,194,187,0.3)', marginTop: 8, lineHeight: 1.6 }}>Profit = amount charged − every hour logged on the job × the break-even rate{costPerHour != null ? ` ($${costPerHour.toFixed(0)}/hr)` : ''}, i.e. the job's fair share of wages, rent, gear and every other cost in Xero. Above $0 the job made money after covering its share of running the studio.</div>
             </div>
 
             {/* EFFECTIVE RATE BY CLIENT */}
             <div>
-              {sectionLabel('Effective rate by client')}
+              {sectionLabel('Effective rate by client', <span style={{ fontSize: 10, color: 'rgba(200,194,187,0.35)' }}>{periodLabel}</span>)}
               {table(
                 [{ label: 'Client', width: 0 }, { label: 'Jobs', width: 50 }, { label: 'Hours', width: 65 }, { label: 'Charged', width: 90 }, { label: '$/hr', width: 60 }, { label: 'Profit', width: 85 }],
                 byClient.slice(0, clientRateShown).map(r => ({
@@ -672,7 +681,7 @@ export default function TimeTrackingPage() {
             {/* ALL PROJECTS — one line each, click through to that project's history */}
             <div>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14 }}>
-                <div style={{ fontSize: 10, letterSpacing: '0.16em', textTransform: 'uppercase', color: 'rgba(200,194,187,0.28)' }}>All projects — {projectRows.length}</div>
+                <div style={{ fontSize: 10, letterSpacing: '0.16em', textTransform: 'uppercase', color: 'rgba(200,194,187,0.28)' }}>Projects — {projectRows.length} <span style={{ color: 'rgba(200,194,187,0.35)' }}>· {periodLabel}</span></div>
                 <input value={projectSearch} onChange={e => setProjectSearch(e.target.value)} placeholder="Search..." style={{ background: 'rgba(200,194,187,0.04)', border: '0.5px solid rgba(200,194,187,0.15)', borderRadius: 4, padding: '6px 10px', fontSize: 11, color: '#C8C2BB', fontFamily: 'inherit', outline: 'none', width: 180 }} />
               </div>
               <div style={{ background: '#1A1F28', border: '0.5px solid rgba(200,194,187,0.09)', borderRadius: 7, overflow: 'hidden' }}>
