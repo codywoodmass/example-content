@@ -107,28 +107,17 @@ export function effectiveRateBy<K extends 'client' | 'category'>(rows: ReturnTyp
     .sort((a, b) => b.revenue - a.revenue)
 }
 
-// ── 4b. Profit, week on week ───────────────────────────────────────────────
+// ── 4b. Profit trend ───────────────────────────────────────────────────────
 // Same profit math as jobRows (amount charged − hours logged × the break-even
-// rate), bucketed by the Monday of the week each job shot — so Cody can see
-// whether profit is trending up or down, not just per job. Zero-fills every
-// week in the trailing window (including ones with no shoot) so the trend
-// stays a continuous week-on-week line rather than only the weeks worked.
-export function weeklyProfit(jobs: ReturnType<typeof jobRows>, weeks = 10) {
-  const byWeek: Record<string, { revenue: number; profit: number; jobs: number }> = {}
-  jobs.filter(j => j.profit != null && j.date).forEach(j => {
-    const key = localDateKey(mondayOf(new Date(j.date + 'T12:00:00')))
-    const g = (byWeek[key] ||= { revenue: 0, profit: 0, jobs: 0 })
-    g.revenue += j.revenue
-    g.profit += j.profit || 0
-    g.jobs++
-  })
-  const thisMonday = mondayOf(new Date())
-  return Array.from({ length: weeks }, (_, i) => {
-    const d = new Date(thisMonday)
-    d.setDate(d.getDate() - (weeks - 1 - i) * 7)
-    const key = localDateKey(d)
-    const g = byWeek[key] || { revenue: 0, profit: 0, jobs: 0 }
-    return { start: key, label: d.toLocaleDateString('en-NZ', { day: 'numeric', month: 'short' }), ...g }
+// rate), bucketed by the date each job shot. The page supplies the buckets
+// to match the selected view (weeks or months), so the trend always covers
+// the same window as everything else on the page. Empty buckets stay in, so
+// the trend is continuous rather than only the weeks worked.
+export type TrendBucket = { start: string; end: string; label: string }
+export function profitTrend(jobs: ReturnType<typeof jobRows>, buckets: TrendBucket[]) {
+  return buckets.map(b => {
+    const js = jobs.filter(j => j.profit != null && j.date && j.date >= b.start && j.date <= b.end)
+    return { ...b, revenue: sum(js.map(j => j.revenue)), profit: sum(js.map(j => j.profit || 0)), jobs: js.length }
   })
 }
 
