@@ -796,11 +796,11 @@ export default function StudioPortal() {
               location: modalProject.address || '',
               description: `Confirmed shoot for ${modalProject.client || modalProject.email}${modalProject.deliverables ? '\n' + modalProject.deliverables : ''}`,
               eventId: modalProject.calendar_event_id || undefined,
+              projectId: modalProject.id,
             }),
           })
           const calData = await res.json()
           if (calData.success && calData.eventId && calData.eventId !== modalProject.calendar_event_id) {
-            await supabase.from('projects1').update({ calendar_event_id: calData.eventId }).eq('id', modalProject.id)
             setDashProjects(p => p.map(proj => proj.id === modalProject.id ? { ...proj, calendar_event_id: calData.eventId } : proj))
           } else if (!calData.success && calData.error !== 'Not authenticated') {
             notify('Saved, but the calendar event failed to update: ' + calData.error, 'error')
@@ -1235,11 +1235,11 @@ export default function StudioPortal() {
             clientEmail: booking.client_email,
             location: booking.address || '',
             description: `Confirmed shoot for ${booking.client_name || booking.client_email}\nPackage: ${booking.shoot_package || ''}\nDeliverables: ${booking.deliverables || ''}`,
+            projectId: data.id,
           }),
         })
         const calData = await res.json()
-        if (calData.success && calData.eventId) await supabase.from('projects1').update({ calendar_event_id: calData.eventId }).eq('id', data.id)
-        else if (!calData.success && calData.error !== 'Not authenticated') notify('Project created, but the calendar event failed: ' + calData.error, 'error')
+        if (!calData.success && calData.error !== 'Not authenticated') notify('Project created, but the calendar event failed: ' + calData.error, 'error')
       } catch (e) { console.error('Calendar event error:', e) }
     }
     // Send notification to client
@@ -1461,11 +1461,11 @@ export default function StudioPortal() {
               clientEmail: booking.client_email,
               location: booking.address || '',
               description: `Confirmed shoot for ${booking.client_name || booking.client_email}\nPackage: ${booking.shoot_package || ''}\nDeliverables: ${booking.deliverables || ''}`,
+              projectId: data.id,
             }),
           })
           const calData = await res.json()
-          if (calData.success && calData.eventId) await supabase.from('projects1').update({ calendar_event_id: calData.eventId }).eq('id', data.id)
-          else if (!calData.success && calData.error !== 'Not authenticated') {
+          if (!calData.success && calData.error !== 'Not authenticated') {
             notify('Project created, but the calendar event failed: ' + calData.error, 'error')
           }
         } catch (e) { console.error('Calendar event error:', e) }
@@ -3267,6 +3267,7 @@ export default function StudioPortal() {
                               location: crProject?.address || '',
                               description: `Confirmed shoot for ${respondingToCR.client_name || respondingToCR.client_email}`,
                               eventId: crProject?.calendar_event_id || undefined,
+                              projectId: respondingToCR.project_id,
                             }),
                           })
                           const calData = await res.json()

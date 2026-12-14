@@ -72,24 +72,45 @@ export async function POST(req: NextRequest) {
   const { calendar } = clients
 
   const body = await req.json()
-  const { title, date, startTime, endTime, clientEmail, location, description, eventId } = body
+  const { title, date, startTime, endTime, clientEmail, location, description, eventId: clientEventId, projectId } = body
   const validClientEmail = typeof clientEmail === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clientEmail.trim()) ? clientEmail.trim() : null
+  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY
+  const admin = serviceKey ? createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, serviceKey) : null
 
   // A client can add teammates to their account (the Clients page's "Team
   // members" panel / the client portal's own invite flow) — anyone active
   // there gets looped into the client's calendar invites too, not just the
   // account's own login email.
   let teamAttendees: { email: string; displayName: string }[] = []
-  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY
-  if (validClientEmail && serviceKey) {
+  if (validClientEmail && admin) {
     try {
-      const admin = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, serviceKey)
       const { data: members } = await admin.from('client_members').select('member_email, member_name').eq('account_email', validClientEmail).eq('status', 'active')
       teamAttendees = (members || [])
         .filter((m: any) => m.member_email && m.member_email.toLowerCase() !== validClientEmail.toLowerCase())
         .map((m: any) => ({ email: m.member_email, displayName: m.member_name || 'Client team' }))
     } catch (e) {
       console.error('Could not load client team members for calendar invite:', e)
+    }
+  }
+
+  // The single source of truth for "does this project already have an
+  // event" is the database, read right now — not whatever eventId the
+  // caller's own (possibly several-seconds-stale) local state happened to
+  // be holding. Editing a project's shoot date fires both a silent
+  // debounced auto-sync and, if the studio then clicks "Notify client of
+  // new time", an explicit sync a few seconds later; if both read a stale
+  // "no event yet" at roughly the same moment, each independently inserts
+  // its own event — the project ends up with several duplicate Google
+  // Calendar bookings and the client gets an invite email for every one of
+  // them. Re-reading here, immediately before acting, shrinks that race
+  // window from ~10 seconds to a single DB round trip.
+  let eventId: string | undefined = typeof clientEventId === 'string' ? clientEventId : undefined
+  if (projectId && admin) {
+    try {
+      const { data: proj } = await admin.from('projects1').select('calendar_event_id').eq('id', projectId).maybeSingle()
+      if (proj?.calendar_event_id) eventId = proj.calendar_event_id
+    } catch (e) {
+      console.error('Could not re-check calendar_event_id before syncing:', e)
     }
   }
 
@@ -162,6 +183,19 @@ export async function POST(req: NextRequest) {
         }
       } catch (e) { console.error('Stray calendar event cleanup error:', e) }
       event = await calendar.events.insert({ calendarId: 'primary', sendUpdates: 'all', requestBody })
+    }
+
+    // Written back here, not left for the caller to do afterwards — the
+    // caller's own save is a separate async round trip, which is exactly
+    // the gap a near-simultaneous second sync could land in and still read
+    // "no event yet". Saving it immediately, before responding, means the
+    // very next re-check above (even one fired a moment later) sees it.
+    if (projectId && admin && event.data.id !== eventId) {
+      try {
+        await admin.from('projects1').update({ calendar_event_id: event.data.id }).eq('id', projectId)
+      } catch (e) {
+        console.error('Could not save calendar_event_id after sync:', e)
+      }
     }
 
     return NextResponse.json({ success: true, eventId: event.data.id, eventLink: event.data.htmlLink })

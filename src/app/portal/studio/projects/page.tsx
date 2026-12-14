@@ -1267,13 +1267,17 @@ function ProjectsPageInner() {
           location: project.address || '',
           description: `Confirmed shoot for ${project.client || project.email}${project.deliverables ? '\n' + project.deliverables : ''}`,
           eventId: project.calendar_event_id || undefined,
+          projectId: project.id,
         }),
       })
       const data = await res.json()
       if (data.success) {
         notify(project.calendar_event_id ? 'Google Calendar event updated' : 'Shoot added to Google Calendar', 'success')
+        // The route itself is now the one that persists calendar_event_id
+        // (it re-checks and writes it server-side, right before/after
+        // touching Google Calendar) — this just mirrors the result into
+        // local state so the UI doesn't need a reload to see it.
         if (data.eventId && data.eventId !== project.calendar_event_id) {
-          await supabase.from('projects1').update({ calendar_event_id: data.eventId }).eq('id', project.id)
           setProjects(p => p.map(proj => proj.id === project.id ? { ...proj, calendar_event_id: data.eventId } : proj))
           setModalProject(p => p && p.id === project.id ? { ...p, calendar_event_id: data.eventId } : p)
         }
@@ -1335,11 +1339,11 @@ function ProjectsPageInner() {
             location: project.address || '',
             description: `Confirmed shoot for ${project.client || project.email}`,
             eventId: project.calendar_event_id || undefined,
+            projectId: project.id,
           }),
         })
         const data = await res.json()
         if (data.success && data.eventId && data.eventId !== project.calendar_event_id) {
-          await supabase.from('projects1').update({ calendar_event_id: data.eventId }).eq('id', project.id)
           setProjects(p => p.map(pr => pr.id === project.id ? { ...pr, calendar_event_id: data.eventId } : pr))
           setModalProject(p => p && p.id === project.id ? { ...p, calendar_event_id: data.eventId } : p)
         } else if (!data.success && data.error !== 'Not authenticated') {
