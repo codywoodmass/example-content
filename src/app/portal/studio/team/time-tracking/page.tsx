@@ -281,12 +281,19 @@ export default function TimeTrackingPage() {
   // old project that never had a delivery date set — so the week view
   // showed most of the year.)
   const periodJobs = jobs.filter(j => periodJobIds.has(j.id))
-  const visibleJobs = periodJobs.slice(0, jobsShown)
-  const losingJobs = periodJobs.filter(j => j.profit != null && j.profit < 0).length
+  // Profit per job, weekly view only: also pull in jobs with time logged
+  // this week even if they didn't shoot this week — e.g. still being
+  // edited — so it reflects what's actually being worked on, not just what
+  // shot. Bounded to entries actually logged in the window, so it doesn't
+  // reopen the "every undelivered job ever" problem above.
+  const profitPerJobJobs = granularity === 'week'
+    ? jobs.filter(j => periodJobIds.has(j.id) || periodEntries.some(e => e.project_id === j.id))
+    : periodJobs
+  const visibleJobs = profitPerJobJobs.slice(0, jobsShown)
+  const losingJobs = profitPerJobJobs.filter(j => j.profit != null && j.profit < 0).length
 
-  // Profit trend, matched to the view: week → the 10 weeks ending with the
-  // selected week; month → each week of the selected month; year → each
-  // month of the selected year.
+  // Profit trend — month by month across the selected year only; the week
+  // and month views don't get their own trend chart.
   const trendBuckets: TrendBucket[] = []
   if (granularity === 'year') {
     for (let m = 0; m < 12; m++) {
@@ -294,27 +301,11 @@ export default function TimeTrackingPage() {
       const e = new Date(periodStart.getFullYear(), m + 1, 0)
       trendBuckets.push({ start: localDateKey(s), end: localDateKey(e), label: s.toLocaleDateString('en-NZ', { month: 'short' }) })
     }
-  } else if (granularity === 'month') {
-    const s = mondayOf(periodStart)
-    while (localDateKey(s) <= periodEndKey) {
-      const e = new Date(s); e.setDate(e.getDate() + 6)
-      // Clip the first/last week to the month so nothing outside it counts.
-      const start = localDateKey(s) < periodStartKey ? periodStartKey : localDateKey(s)
-      const end = localDateKey(e) > periodEndKey ? periodEndKey : localDateKey(e)
-      trendBuckets.push({ start, end, label: new Date(start + 'T12:00:00').toLocaleDateString('en-NZ', { day: 'numeric', month: 'short' }) })
-      s.setDate(s.getDate() + 7)
-    }
-  } else {
-    for (let i = 9; i >= 0; i--) {
-      const s = new Date(periodStart); s.setDate(s.getDate() - i * 7)
-      const e = new Date(s); e.setDate(e.getDate() + 6)
-      trendBuckets.push({ start: localDateKey(s), end: localDateKey(e), label: s.toLocaleDateString('en-NZ', { day: 'numeric', month: 'short' }) })
-    }
   }
-  const profitTrendRows = costPerHour != null ? profitTrend(jobs, trendBuckets) : []
+  const profitTrendRows = granularity === 'year' && costPerHour != null ? profitTrend(jobs, trendBuckets) : []
   const profitTrendMaxAbs = Math.max(1, ...profitTrendRows.map(w => Math.abs(w.profit)))
-  const highlightBucket = granularity === 'week' ? trendBuckets.length - 1 : trendBuckets.findIndex(b => localDateKey(new Date()) >= b.start && localDateKey(new Date()) <= b.end)
-  const trendTitle = granularity === 'week' ? 'Profit — week on week' : granularity === 'month' ? `Profit — week by week, ${periodStart.toLocaleDateString('en-NZ', { month: 'long', year: 'numeric' })}` : `Profit — month by month, ${periodStart.getFullYear()}`
+  const highlightBucket = trendBuckets.findIndex(b => localDateKey(new Date()) >= b.start && localDateKey(new Date()) <= b.end)
+  const trendTitle = `Profit — month by month, ${periodStart.getFullYear()}`
 
   const quotedJobs = periodJobs.filter(j => j.overrun != null)
   const totalQuoted = quotedJobs.reduce((s, j) => s + (j.quotedTotal || 0), 0)
@@ -348,22 +339,15 @@ export default function TimeTrackingPage() {
   // being edited as well as what was shot:
   //  • Shot — shoot date in the window
   //  • Delivered — first delivered in the window
-  //  • Editing — shot before the window and either had time logged in it, or
-  //    was still undelivered (not archived) and shot within the 4 weeks before
-  //    it. The 4-week limit keeps old projects that never had a delivery date
-  //    set from showing up in every week.
-  const EDITING_LOOKBACK_DAYS = 28
-  const lookbackStart = new Date(periodStart); lookbackStart.setDate(lookbackStart.getDate() - EDITING_LOOKBACK_DAYS)
-  const lookbackStartKey = localDateKey(lookbackStart)
+  //  • Editing — shot outside the window but had time actually logged in it.
+  //    Being undelivered isn't enough on its own — a job sitting in Awaiting
+  //    Confirmation or Completed with nothing logged this window shouldn't
+  //    show just because it hasn't been delivered yet.
   const projectStatus = (p: ProjectLite): 'Shot' | 'Editing' | 'Delivered' | null => {
     const deliveredKey = p.delivered_at ? localDateKey(new Date(p.delivered_at)) : null
     if (inPeriod(p.shoot_date)) return 'Shot'
     if (inPeriod(deliveredKey)) return 'Delivered'
-    if (!p.shoot_date || p.shoot_date > periodEndKey) return perProjectTotal[p.id] > 0 ? 'Editing' : null
-    if (perProjectTotal[p.id] > 0) return 'Editing'
-    const undeliveredDuringWindow = !deliveredKey || deliveredKey > periodEndKey
-    if (undeliveredDuringWindow && !p.archived && p.shoot_date >= lookbackStartKey) return 'Editing'
-    return null
+    return perProjectTotal[p.id] > 0 ? 'Editing' : null
   }
   const statusById: Record<string, ReturnType<typeof projectStatus>> = Object.fromEntries(projects.map(p => [p.id, projectStatus(p)]))
   const editingCount = Object.values(statusById).filter(s => s === 'Editing').length
@@ -633,9 +617,10 @@ export default function TimeTrackingPage() {
             </div>
             )}
 
-            {/* PROFIT — WEEK ON WEEK, with the quoted-vs-actual overall figure alongside it
-                (quoted vs. actual only makes sense as a roll-up, so it sits
-                out the weekly view) */}
+            {/* PROFIT — MONTH ON MONTH (annual view only), with the
+                quoted-vs-actual overall figure alongside it (quoted vs.
+                actual only makes sense as a roll-up, so it sits out the
+                weekly view) */}
             {(profitTrendRows.length > 0 || (granularity !== 'week' && quotedJobs.length > 0)) && (
               <div style={{ display: 'flex', gap: 20, flexWrap: 'wrap' as const, alignItems: 'flex-start' }}>
                 {profitTrendRows.length > 0 && (
@@ -674,7 +659,7 @@ export default function TimeTrackingPage() {
                         })}
                       </div>
                     </div>
-                    <div style={{ fontSize: 10.5, color: 'rgba(200,194,187,0.3)', marginTop: 8, lineHeight: 1.6 }}>Profit by the {granularity === 'year' ? 'month' : 'week'} each job shot, using the same figures as "Profit per job" below (amount charged − hours logged × the break-even rate). A {granularity === 'year' ? 'month' : 'week'} with no shoot shows a dash; a scheduled shoot that hasn't happened yet isn't counted.</div>
+                    <div style={{ fontSize: 10.5, color: 'rgba(200,194,187,0.3)', marginTop: 8, lineHeight: 1.6 }}>Profit by the month each job shot, using the same figures as "Profit per job" below (amount charged − hours logged × the break-even rate). A month with no shoot shows a dash; a scheduled shoot that hasn't happened yet isn't counted.</div>
                   </div>
                 )}
                 {granularity !== 'week' && (
@@ -743,9 +728,9 @@ export default function TimeTrackingPage() {
                     j.margin != null ? `${Math.round(j.margin * 100)}%` : '—',
                   ],
                 })),
-                `No jobs shot ${inPeriodText} with logged time`,
+                granularity === 'week' ? `No jobs shot or worked on ${inPeriodText}` : `No jobs shot ${inPeriodText} with logged time`,
               )}
-              {showMoreRow(periodJobs.length, jobsShown, setJobsShown, 'jobs')}
+              {showMoreRow(profitPerJobJobs.length, jobsShown, setJobsShown, 'jobs')}
               <div style={{ fontSize: 10.5, color: 'rgba(200,194,187,0.3)', marginTop: 8, lineHeight: 1.6 }}>Profit = amount charged − every hour logged on the job × the break-even rate{costPerHour != null ? ` ($${costPerHour.toFixed(0)}/hr)` : ''}, i.e. the job's fair share of wages, rent, gear and every other cost in Xero. Above $0 the job made money after covering its share of running the studio.</div>
             </div>
 
