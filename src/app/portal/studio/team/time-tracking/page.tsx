@@ -428,7 +428,7 @@ export default function TimeTrackingPage() {
                     ))}
                   </div>
                 </div>
-                <div style={{ background: '#1A1F28', border: '0.5px solid rgba(200,194,187,0.09)', borderRadius: 7, padding: '22px 18px', display: 'flex', justifyContent: 'flex-start', flexWrap: 'wrap' as const, gap: 32 }}>
+                <div style={{ background: '#1A1F28', border: '0.5px solid rgba(200,194,187,0.09)', borderRadius: 7, padding: '22px 18px', display: 'flex', justifyContent: 'center', flexWrap: 'wrap' as const, gap: 32 }}>
                   {people.map(person => {
                     const { segments, total } = periodBreakdownFor(person)
                     const live = isCurrentPeriod ? liveFor(person) : undefined
@@ -457,7 +457,7 @@ export default function TimeTrackingPage() {
                           {live && <span style={{ position: 'absolute', top: -2, right: -2, width: 9, height: 9, borderRadius: '50%', background: 'rgba(210,90,90,0.9)', boxShadow: '0 0 6px rgba(210,90,90,0.8)', border: '2px solid #1A1F28' }} />}
                         </div>
                         <div style={{ fontSize: 11, color: 'rgba(200,194,187,0.55)', textAlign: 'center' as const }}>{person}{live && <span style={{ color: 'rgba(210,90,90,0.85)', display: 'block', fontSize: 9 }}>tracking now</span>}</div>
-                        {(() => {
+                        {granularity !== 'year' && (() => {
                           const b = billableFor(person)
                           if (b.billable + b.nonBillable <= 0) return null
                           return (
@@ -592,7 +592,7 @@ export default function TimeTrackingPage() {
             {/* QUOTED VS ACTUAL */}
             <div>
               {sectionLabel('Quoted vs. actual hours')}
-              <div className="ec-form-grid-4" style={{ display: 'grid', gridTemplateColumns: 'repeat(4,1fr)', gap: 14, marginBottom: 14 }}>
+              <div className="ec-form-grid-4" style={{ display: 'grid', gridTemplateColumns: `repeat(${1 + overrunByType.slice(0, 3).length},1fr)`, gap: 14, marginBottom: 14 }}>
                 {statCard(pct(overallOverrun), `Overall — ${totalActualVsQuote.toFixed(0)}h worked vs ${totalQuoted.toFixed(0)}h quoted, ${quotedJobs.length} job${quotedJobs.length !== 1 ? 's' : ''}`, overallOverrun == null ? '#fff' : overallOverrun > 0.1 ? BAD : GOOD)}
                 {overrunByType.slice(0, 3).map(g => statCard(pct(g.overrun), `${g.name} · ${g.actual.toFixed(0)}h vs ${g.quoted.toFixed(0)}h quoted · ${g.jobs} job${g.jobs !== 1 ? 's' : ''}`, g.overrun == null ? '#fff' : g.overrun > 0.1 ? BAD : GOOD))}
               </div>
