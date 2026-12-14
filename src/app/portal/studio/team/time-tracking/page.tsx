@@ -46,9 +46,10 @@ export default function TimeTrackingPage() {
   const [projectSearch, setProjectSearch] = useState('')
   const [projectsExpanded, setProjectsExpanded] = useState(false)
   const [projectsPage, setProjectsPage] = useState(0)
-  // The landing rings default to the whole year, with month and week as
-  // drill-downs — 0 = the current period for whichever granularity is active.
-  const [granularity, setGranularity] = useState<Granularity>('year')
+  // The landing view defaults to this week — the main thing being watched —
+  // with month and year available as roll-ups. 0 = the current period for
+  // whichever granularity is active.
+  const [granularity, setGranularity] = useState<Granularity>('week')
   const [periodOffset, setPeriodOffset] = useState(0)
   const [quoteByProject, setQuoteByProject] = useState<Record<string, any>>({})
   // Xero monthly P&L, oldest first; null = not loaded / Xero not connected.
@@ -250,20 +251,38 @@ export default function TimeTrackingPage() {
 
   const jobs = jobRows(projects as any, statEntriesByProject as any, quoteByProject, p => effectiveAmount(p as any), costPerHour)
     .sort((a, b) => (b.date || '').localeCompare(a.date || ''))
-  const periodJobs = jobs.filter(j => j.date && j.date >= periodStartKey && j.date <= periodEndKey)
-  const visibleJobs = periodJobs.slice(0, jobsShown)
-  const losingJobs = periodJobs.filter(j => j.profit != null && j.profit < 0).length
+
+  // A job counts as "being worked on" during the selected period if it was
+  // shot by the period's end and — if it's since been delivered — wasn't
+  // wrapped up before the period began. That covers post-production,
+  // revisions and awaiting-confirmation time, not just the shoot itself, so
+  // a job shot last month but still in revisions this week still shows up.
+  const activeProjectIds = new Set(
+    projects
+      .filter(p => {
+        if (!p.shoot_date || p.shoot_date > periodEndKey) return false
+        if (!p.delivered_at) return true
+        return localDateKey(new Date(p.delivered_at)) >= periodStartKey
+      })
+      .map(p => p.id)
+  )
+  const activeJobs = jobs.filter(j => activeProjectIds.has(j.id))
+  const visibleJobs = activeJobs.slice(0, jobsShown)
+  const losingJobs = activeJobs.filter(j => j.profit != null && j.profit < 0).length
   // Keeps its own fixed 10-week trailing window regardless of the page's
   // Year/Month/Week selector.
   const weeklyProfitRows = costPerHour != null ? weeklyProfit(jobs, 10) : []
   const weeklyProfitMaxAbs = Math.max(1, ...weeklyProfitRows.map(w => Math.abs(w.profit)))
 
-  const quotedJobs = periodJobs.filter(j => j.overrun != null)
+  // Quoted vs. actual sticks to the stricter "shot in this exact window"
+  // definition — it's comparing the shoot/edit estimate to what actually
+  // happened, not tracking which jobs are currently in progress.
+  const quotedJobs = jobs.filter(j => j.date && j.date >= periodStartKey && j.date <= periodEndKey && j.overrun != null)
   const totalQuoted = quotedJobs.reduce((s, j) => s + (j.quotedTotal || 0), 0)
   const totalActualVsQuote = quotedJobs.reduce((s, j) => s + j.actualCore, 0)
   const overallOverrun = totalQuoted > 0 ? (totalActualVsQuote - totalQuoted) / totalQuoted : null
 
-  const byClient = effectiveRateBy(periodJobs, 'client')
+  const byClient = effectiveRateBy(activeJobs, 'client')
   const byJobType = effectiveRateBy(jobs, 'category')
 
   // Average editing hours per job type, from history — the fallback edit
@@ -287,7 +306,7 @@ export default function TimeTrackingPage() {
 
   const projectRows = [...projects]
     .filter(p => {
-      if (!p.shoot_date || p.shoot_date < periodStartKey || p.shoot_date > periodEndKey) return false
+      if (!activeProjectIds.has(p.id)) return false
       if (!projectSearch.trim()) return true
       const q = projectSearch.toLowerCase()
       return (p.title || '').toLowerCase().includes(q) || (p.client || '').toLowerCase().includes(q) || (p.address || '').toLowerCase().includes(q)
@@ -299,9 +318,9 @@ export default function TimeTrackingPage() {
     ? projectRows.slice(projectsPage * PROJECT_PAGE_SIZE, projectsPage * PROJECT_PAGE_SIZE + PROJECT_PAGE_SIZE)
     : projectRows.slice(0, projectsExpanded ? PROJECT_PAGE_SIZE : PROJECT_DEFAULT_SHOWN)
 
-  // The rings default to the whole year so the landing view reads as "time
-  // tracking overall", with month and week available as drill-downs — all
-  // three share the same entries array, just filtered to a different range.
+  // Week is the default landing view, with month and year available as
+  // roll-ups — all three share the same entries array, just filtered to a
+  // different range.
   const periodEntries = entries.filter(e => e.entry_date >= periodStartKey && e.entry_date <= periodEndKey)
   const isCurrentPeriod = periodOffset === 0
   const periodWord = granularity === 'week' ? 'week' : granularity === 'month' ? 'month' : 'year'
@@ -312,6 +331,12 @@ export default function TimeTrackingPage() {
       : granularity === 'month'
         ? periodStart.toLocaleDateString('en-NZ', { month: 'long', year: 'numeric' })
         : String(periodStart.getFullYear())
+
+  // The rings read against a 40h working week, same reference the dashboard
+  // uses — scaled up for the month view so a half-logged month doesn't look
+  // like a full one.
+  const periodDays = Math.round((periodEnd.getTime() - periodStart.getTime()) / 86400000) + 1
+  const ringRefHours = DEFAULT_WEEKLY_HOURS * (periodDays / 7)
 
   const people = Array.from(new Set([...teamRoster, ...periodEntries.map(e => e.person || ''), ...tracker.timers.map(t => t.person)].filter(Boolean)))
   const liveFor = (person: string) => tracker.timers.find(t => t.person === person)
@@ -415,7 +440,7 @@ export default function TimeTrackingPage() {
         ) : (
           <div style={{ padding: 28, display: 'flex', flexDirection: 'column', gap: 28 }}>
 
-            {/* LANDING RINGS — year by default, drill down to month or week */}
+            {/* LANDING RINGS — week by default, roll up to month or year */}
             {people.length > 0 && (
               <div>
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' as const, gap: 10, marginBottom: 14 }}>
@@ -439,6 +464,10 @@ export default function TimeTrackingPage() {
                     const size = 108, stroke = 11
                     const r = size / 2 - stroke
                     const c = 2 * Math.PI * r
+                    // The ring reads against a full working week (scaled up for
+                    // the month view), not against the person's own total — so
+                    // a quiet week looks mostly empty rather than always full.
+                    const fillFrac = ringRefHours > 0 ? Math.min(1, total / ringRefHours) : 0
                     let cumulative = 0
                     return (
                       <div key={person} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10, width: 180 }}>
@@ -446,17 +475,17 @@ export default function TimeTrackingPage() {
                           <svg width={size} height={size} style={{ transform: 'rotate(-90deg)' }}>
                             <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke="rgba(200,194,187,0.08)" strokeWidth={stroke} />
                             {total > 0 && segments.map((seg, i) => {
-                              const share = seg.hours / total
-                              const dash = share * c
+                              const shareOfTotal = seg.hours / total
+                              const dash = shareOfTotal * fillFrac * c
                               const offset = c - cumulative * c
-                              cumulative += share
+                              cumulative += shareOfTotal * fillFrac
                               const color = seg.label === 'Internal / other' ? INTERNAL_RING_COLOR : RING_SEGMENT_COLORS[i % RING_SEGMENT_COLORS.length]
                               return <circle key={seg.label} cx={size / 2} cy={size / 2} r={r} fill="none" stroke={color} strokeWidth={stroke} strokeDasharray={`${dash} ${c - dash}`} strokeDashoffset={offset} style={{ transition: 'stroke-dashoffset 0.3s' }} />
                             })}
                           </svg>
                           <div style={{ position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center' }}>
                             <div style={{ fontSize: 17, fontWeight: 600, color: '#fff' }}>{total.toFixed(1)}h</div>
-                            <div style={{ fontSize: 8.5, color: 'rgba(200,194,187,0.35)', marginTop: 1 }}>{isCurrentPeriod ? `this ${periodWord}` : `that ${periodWord}`}</div>
+                            <div style={{ fontSize: 8.5, color: 'rgba(200,194,187,0.35)', marginTop: 1 }}>of {ringRefHours.toFixed(0)}h</div>
                           </div>
                           {live && <span style={{ position: 'absolute', top: -2, right: -2, width: 9, height: 9, borderRadius: '50%', background: 'rgba(210,90,90,0.9)', boxShadow: '0 0 6px rgba(210,90,90,0.8)', border: '2px solid #1A1F28' }} />}
                         </div>
@@ -516,7 +545,9 @@ export default function TimeTrackingPage() {
               </div>
             )}
 
-            {/* CAPACITY — booked work vs. available hours, next 4 weeks */}
+            {/* CAPACITY — booked work vs. available hours, next 4 weeks. Only
+                means anything against "right now", so only this week shows it. */}
+            {granularity === 'week' && isCurrentPeriod && (
             <div>
               {sectionLabel('Capacity — next 4 weeks', editingCapacity ? (
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' as const }}>
@@ -552,9 +583,12 @@ export default function TimeTrackingPage() {
               </div>
               <div style={{ fontSize: 10.5, color: 'rgba(200,194,187,0.3)', marginTop: 8, lineHeight: 1.6 }}>Work still to do on undelivered jobs: quoted (or package) hours minus hours already logged, with shooting in the shoot week and editing the week after (or the delivery-due week). Jobs with no quote use the booked shoot window plus your average edit time for that job type. Internal time isn't included.</div>
             </div>
+            )}
 
-            {/* PROFIT — WEEK ON WEEK, with the quoted-vs-actual overall figure alongside it */}
-            {(weeklyProfitRows.length > 0 || quotedJobs.length > 0) && (
+            {/* PROFIT — WEEK ON WEEK, with the quoted-vs-actual overall figure alongside it
+                (quoted vs. actual only makes sense as a roll-up, so it sits
+                out the weekly view) */}
+            {(weeklyProfitRows.length > 0 || (granularity !== 'week' && quotedJobs.length > 0)) && (
               <div style={{ display: 'flex', gap: 20, flexWrap: 'wrap' as const, alignItems: 'flex-start' }}>
                 {weeklyProfitRows.length > 0 && (
                   <div style={{ flex: '1 1 500px', minWidth: 0, maxWidth: 760 }}>
@@ -595,14 +629,17 @@ export default function TimeTrackingPage() {
                     <div style={{ fontSize: 10.5, color: 'rgba(200,194,187,0.3)', marginTop: 8, lineHeight: 1.6 }}>Profit by the week each job shot, using the same figures as "Profit per job" below (amount charged − hours logged × the break-even rate). A week with no shoot shows a dash; a scheduled shoot that hasn't happened yet isn't counted.</div>
                   </div>
                 )}
+                {granularity !== 'week' && (
                 <div style={{ flex: '0 1 230px', minWidth: 200 }}>
                   {sectionLabel('Quoted vs. actual', <span style={{ fontSize: 10, color: 'rgba(200,194,187,0.35)' }}>{periodLabel}</span>)}
                   {statCard(pct(overallOverrun), `${totalActualVsQuote.toFixed(0)}h worked vs ${totalQuoted.toFixed(0)}h quoted, ${quotedJobs.length} job${quotedJobs.length !== 1 ? 's' : ''}`, overallOverrun == null ? '#fff' : overallOverrun > 0.1 ? BAD : GOOD)}
                 </div>
+                )}
               </div>
             )}
 
-            {/* QUOTED VS ACTUAL — job list */}
+            {/* QUOTED VS ACTUAL — job list (monthly/yearly roll-up only) */}
+            {granularity !== 'week' && (
             <div>
               {sectionLabel('Quoted vs. actual hours', <span style={{ fontSize: 10, color: 'rgba(200,194,187,0.35)' }}>{periodLabel}</span>)}
               {table(
@@ -624,6 +661,7 @@ export default function TimeTrackingPage() {
               {showMoreRow(quotedJobs.length, quotedShown, setQuotedShown, 'jobs')}
               <div style={{ fontSize: 10.5, color: 'rgba(200,194,187,0.3)', marginTop: 8, lineHeight: 1.6 }}>Quoted = shoot + edit + pre-production hours on the job's quote, or the standard hours for its package. Actual = Pre-Production, Shooting and Editing hours logged.</div>
             </div>
+            )}
 
             {/* EFFECTIVE RATE BY JOB TYPE */}
             <div>
@@ -659,7 +697,7 @@ export default function TimeTrackingPage() {
                 })),
                 'No jobs with logged time yet',
               )}
-              {showMoreRow(periodJobs.length, jobsShown, setJobsShown, 'jobs')}
+              {showMoreRow(activeJobs.length, jobsShown, setJobsShown, 'jobs')}
               <div style={{ fontSize: 10.5, color: 'rgba(200,194,187,0.3)', marginTop: 8, lineHeight: 1.6 }}>Profit = amount charged − every hour logged on the job × the break-even rate{costPerHour != null ? ` ($${costPerHour.toFixed(0)}/hr)` : ''}, i.e. the job's fair share of wages, rent, gear and every other cost in Xero. Above $0 the job made money after covering its share of running the studio.</div>
             </div>
 
