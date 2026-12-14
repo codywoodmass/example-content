@@ -20,10 +20,12 @@ export async function GET(req: NextRequest) {
     if (p.shoot_window_start && p.shoot_window_end) busy.push({ start: p.shoot_window_start, end: p.shoot_window_end })
   })
 
-  // Only bookings the studio has actually locked in a time for — a bare
-  // 'pending' request is just one client's preference, not a commitment, so
-  // it shouldn't block a different client from requesting the same slot.
-  const { data: bookings } = await admin.from('bookings1').select('proposed_date, proposed_start_time, proposed_end_time').eq('proposed_date', date).in('status', ['date_proposed', 'confirmed', 'meeting_booked'])
+  // Only bookings that are actually locked in — a 'date_proposed' time is
+  // just the studio's offer, still awaiting the client's own confirmation,
+  // so it doesn't hold the slot against other clients; 'meeting_booked' does
+  // block, since that's the studio directly booking the meeting onto the
+  // calendar itself rather than proposing a time and waiting on a reply.
+  const { data: bookings } = await admin.from('bookings1').select('proposed_date, proposed_start_time, proposed_end_time').eq('proposed_date', date).in('status', ['confirmed', 'meeting_booked'])
   ;(bookings || []).forEach((b: any) => {
     if (!b.proposed_start_time) return
     const [h, m] = b.proposed_start_time.split(':').map(Number)
