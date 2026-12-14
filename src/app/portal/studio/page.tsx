@@ -1400,6 +1400,12 @@ export default function StudioPortal() {
         client_response_message: null,
       }).eq('id', proposeBooking.id)
       if (error) { notify('Error proposing date: ' + error.message, 'error'); return }
+      // Re-proposing a time (the slot they asked for opened up, they asked
+      // for a different one, etc.) replaces the booking's one outstanding
+      // proposal — clear any still-unread notification for the old time so
+      // the client's notification popup doesn't show two different times
+      // for the same booking, with no way to tell which one is current.
+      await supabase.from('notifications').update({ read: true }).eq('user_email', proposeBooking.client_email).eq('type', isMeeting ? 'meeting_booked' : 'date_proposed').eq('read', false)
       await supabase.from('notifications').insert([{
         user_email: proposeBooking.client_email,
         type: isMeeting ? 'meeting_booked' : 'date_proposed',
