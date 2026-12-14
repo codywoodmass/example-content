@@ -313,7 +313,6 @@ export default function TimeTrackingPage() {
   const overallOverrun = totalQuoted > 0 ? (totalActualVsQuote - totalQuoted) / totalQuoted : null
 
   const byClient = effectiveRateBy(periodJobs, 'client')
-  const byJobType = effectiveRateBy(periodJobs, 'category')
 
   // Average editing hours per job type, from history — the fallback edit
   // estimate for upcoming jobs that have no quote or package.
@@ -695,20 +694,6 @@ export default function TimeTrackingPage() {
               <div style={{ fontSize: 10.5, color: 'rgba(200,194,187,0.3)', marginTop: 8, lineHeight: 1.6 }}>Quoted = shoot + edit + pre-production hours on the job's quote, or the standard hours for its package. Actual = Pre-Production, Shooting and Editing hours logged.</div>
             </div>
             )}
-
-            {/* EFFECTIVE RATE BY JOB TYPE */}
-            <div>
-              {sectionLabel('Effective rate by job type', <span style={{ fontSize: 10, color: 'rgba(200,194,187,0.35)' }}>{periodLabel}</span>)}
-              {table(
-                [{ label: 'Job type', width: 0 }, { label: 'Jobs', width: 50 }, { label: 'Hours', width: 65 }, { label: 'Charged', width: 90 }, { label: '$/hr', width: 60 }, { label: 'Profit', width: 85 }],
-                byJobType.map(r => ({
-                  key: r.name,
-                  cells: [r.name, r.jobs, `${r.hours.toFixed(1)}h`, money(r.revenue), <span style={{ color: rateColor(r.rate), fontWeight: 500 }}>{r.rate != null ? `$${r.rate.toFixed(0)}` : '—'}</span>, <span style={{ color: r.profit == null ? MUTED : r.profit >= 0 ? GOOD : BAD }}>{r.profit != null ? money(r.profit) : '—'}</span>],
-                })),
-                `No jobs shot ${inPeriodText} with logged time`,
-              )}
-              <div style={{ fontSize: 10.5, color: 'rgba(200,194,187,0.3)', marginTop: 8, lineHeight: 1.6 }}>Effective rate = amount charged ÷ all hours logged on those jobs (every phase). Green is above break-even, red below. Only jobs with time logged are counted.</div>
-            </div>
 
             {/* PROFIT PER JOB */}
             <div>
