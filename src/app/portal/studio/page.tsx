@@ -957,9 +957,33 @@ export default function StudioPortal() {
   }
 
   async function resolveDashboardFeedbackGroup(ids: string[]) {
+    const first = videoFeedbackList.find(f => ids.includes(f.id))
     await supabase.from('video_feedback').update({ status: 'resolved' }).in('id', ids)
     setVideoFeedbackList(p => p.filter(f => !ids.includes(f.id)))
     setVideoFeedbackCount(c => Math.max(0, c - ids.length))
+    if (first?.client_email) {
+      const project = dashProjects.find((p: any) => p.id === first.project_id)
+      await supabase.from('notifications').insert([{
+        user_email: first.client_email,
+        type: 'feedback_resolved',
+        title: 'Your content has been updated',
+        message: `The change you asked for${first.file_name ? ' on "' + first.file_name + '"' : ''} has been made.`,
+        project_id: first.project_id,
+        read: false,
+      }])
+      try {
+        await fetch('/api/notify-feedback-resolved', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            clientEmail: first.client_email,
+            clientName: first.client_name,
+            projectTitle: project?.title,
+            fileName: first.file_name,
+          }),
+        })
+      } catch (e) { console.error('Feedback-resolved notify error:', e) }
+    }
   }
 
   async function connectGoogleCalendar() {

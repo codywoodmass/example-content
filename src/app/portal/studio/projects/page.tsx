@@ -740,8 +740,38 @@ function ProjectsPageInner() {
   }
 
   async function resolveFeedback(id: string) {
+    const fb = projectFeedback.find(f => f.id === id)
     await supabase.from('video_feedback').update({ status: 'resolved' }).eq('id', id)
     setProjectFeedback(p => p.map(f => f.id === id ? { ...f, status: 'resolved' } : f))
+    if (fb) await notifyFeedbackResolved(fb)
+  }
+
+  // Shared by resolving a single client-feedback item and resolving a whole
+  // batch — tells the client their requested change is live, the same email
+  // pattern as notify-time-changed (branded, plus an in-app notification),
+  // rather than leaving them to notice a quiet status change.
+  async function notifyFeedbackResolved(fb: any) {
+    if (!fb.client_email || fb.source === 'studio') return
+    await supabase.from('notifications').insert([{
+      user_email: fb.client_email,
+      type: 'feedback_resolved',
+      title: 'Your content has been updated',
+      message: `The change you asked for${fb.file_name ? ' on "' + fb.file_name + '"' : ''} has been made.`,
+      project_id: fb.project_id,
+      read: false,
+    }])
+    try {
+      await fetch('/api/notify-feedback-resolved', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          clientEmail: fb.client_email,
+          clientName: fb.client_name,
+          projectTitle: modalProject?.title,
+          fileName: fb.file_name,
+        }),
+      })
+    } catch (e) { console.error('Feedback-resolved notify error:', e) }
   }
 
   function formatFeedbackTimestamp(seconds: number): string {
@@ -766,8 +796,40 @@ function ProjectsPageInner() {
   }
 
   async function resolveFeedbackGroup(ids: string[]) {
+    const first = projectFeedback.find(f => ids.includes(f.id))
     await supabase.from('video_feedback').update({ status: 'resolved' }).in('id', ids)
     setProjectFeedback(p => p.map(f => ids.includes(f.id) ? { ...f, status: 'resolved' } : f))
+    if (first) await notifyFeedbackResolved(first)
+  }
+
+  // Lets the studio say "received, we're on it" while a change is still in
+  // progress — stored on every row in the batch so it shows next to all of
+  // them, same grouping granularity as the resolve buttons above. Deliberately
+  // no email here: per the brief, a reply just keeps the request visible as
+  // in-progress, only resolving it emails the client.
+  const [feedbackReplyDrafts, setFeedbackReplyDrafts] = useState<Record<string, string>>({})
+  const [sendingFeedbackReply, setSendingFeedbackReply] = useState<string | null>(null)
+  async function replyToFeedbackGroup(ids: string[], groupKey: string) {
+    const text = (feedbackReplyDrafts[groupKey] || '').trim()
+    if (!text) return
+    setSendingFeedbackReply(groupKey)
+    const replied_at = new Date().toISOString()
+    const { error } = await supabase.from('video_feedback').update({ reply: text, replied_at }).in('id', ids)
+    if (error) { notify('Could not save reply: ' + error.message, 'error'); setSendingFeedbackReply(null); return }
+    setProjectFeedback(p => p.map(f => ids.includes(f.id) ? { ...f, reply: text, replied_at } : f))
+    const first = projectFeedback.find(f => ids.includes(f.id))
+    if (first?.client_email) {
+      await supabase.from('notifications').insert([{
+        user_email: first.client_email,
+        type: 'feedback_reply',
+        title: 'We’ve seen your feedback',
+        message: `Example Content replied to your feedback${first.file_name ? ' on "' + first.file_name + '"' : ''}.`,
+        project_id: first.project_id,
+        read: false,
+      }])
+    }
+    setFeedbackReplyDrafts(p => ({ ...p, [groupKey]: '' }))
+    setSendingFeedbackReply(null)
   }
 
   // Feedback Cody types in manually (e.g. relayed from an email) rather than
@@ -2355,8 +2417,10 @@ function ProjectsPageInner() {
                           const first = group[0]
                           const allResolved = group.every((f: any) => f.status === 'resolved')
                           const pendingIds = group.filter((f: any) => f.status !== 'resolved').map((f: any) => f.id)
+                          const groupKey = `${first.file_id}|${first.client_email}|${first.created_at}`
+                          const allIds = group.map((f: any) => f.id)
                           return (
-                            <div key={`${first.file_id}|${first.client_email}|${first.created_at}`} style={{ background: allResolved ? 'rgba(200,194,187,0.03)' : 'rgba(210,175,80,0.05)', border: `0.5px solid ${allResolved ? 'rgba(200,194,187,0.08)' : 'rgba(210,175,80,0.2)'}`, borderRadius: 5, padding: '10px 12px' }}>
+                            <div key={groupKey} style={{ background: allResolved ? 'rgba(200,194,187,0.03)' : 'rgba(210,175,80,0.05)', border: `0.5px solid ${allResolved ? 'rgba(200,194,187,0.08)' : 'rgba(210,175,80,0.2)'}`, borderRadius: 5, padding: '10px 12px' }}>
                               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
                                 <div style={{ fontSize: 11, fontWeight: 500, color: '#C8C2BB' }}>
                                   {first.client_name || first.client_email} · <span style={{ color: 'rgba(200,194,187,0.4)', fontWeight: 400 }}>{first.file_name}{group.length > 1 ? ` · Change request — ${group.length} items` : ` @ ${formatFeedbackTimestamp(first.timestamp_seconds)}`}</span>
@@ -2375,6 +2439,17 @@ function ProjectsPageInner() {
                                   </div>
                                 ))}
                               </div>
+                              {first.reply ? (
+                                <div style={{ marginTop: 8, paddingLeft: 10, borderLeft: '2px solid rgba(100,150,220,0.3)' }}>
+                                  <div style={{ fontSize: 9, letterSpacing: '0.06em', textTransform: 'uppercase', color: 'rgba(100,150,220,0.8)', marginBottom: 2 }}>Your reply</div>
+                                  <div style={{ fontSize: 12, color: 'rgba(200,194,187,0.7)', lineHeight: 1.5 }}>{first.reply}</div>
+                                </div>
+                              ) : !allResolved && (
+                                <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+                                  <input value={feedbackReplyDrafts[groupKey] || ''} onChange={e => setFeedbackReplyDrafts(p => ({ ...p, [groupKey]: e.target.value }))} placeholder="Reply — e.g. received, we're working on this..." style={{ flex: 1, background: 'rgba(200,194,187,0.04)', border: '0.5px solid rgba(200,194,187,0.1)', borderRadius: 4, padding: '7px 10px', fontSize: 12, color: '#C8C2BB', fontFamily: 'inherit', outline: 'none' }} />
+                                  <button disabled={sendingFeedbackReply === groupKey || !(feedbackReplyDrafts[groupKey] || '').trim()} onClick={() => replyToFeedbackGroup(allIds, groupKey)} style={{ fontSize: 9, letterSpacing: '0.06em', textTransform: 'uppercase', padding: '3px 10px', borderRadius: 3, border: '0.5px solid rgba(100,150,220,0.3)', color: 'rgba(100,150,220,0.9)', background: 'rgba(100,150,220,0.08)', cursor: sendingFeedbackReply === groupKey || !(feedbackReplyDrafts[groupKey] || '').trim() ? 'not-allowed' : 'pointer', fontFamily: 'inherit', flexShrink: 0, opacity: sendingFeedbackReply === groupKey || !(feedbackReplyDrafts[groupKey] || '').trim() ? 0.5 : 1 }}>{sendingFeedbackReply === groupKey ? 'Sending...' : 'Reply'}</button>
+                                </div>
+                              )}
                             </div>
                           )
                         })}

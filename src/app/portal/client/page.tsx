@@ -865,7 +865,13 @@ function DriveFolder({ project, clientEmail, clientName }: { project: any; clien
                           <span style={{ fontSize:11, fontWeight:700, color:'#C8C2BB', background:'rgba(200,194,187,0.08)', borderRadius:4, padding:'3px 8px', flexShrink:0 }}>{formatSeconds(fb.timestamp_seconds)}</span>
                           <div style={{ flex:1 }}>
                             <div style={{ fontSize:12, color:'rgba(200,194,187,0.75)', lineHeight:1.5 }}>{fb.message}</div>
-                            {fb.status === 'resolved' && <span style={{ fontSize:9, letterSpacing:'0.06em', textTransform:'uppercase', color:'rgba(100,200,130,0.8)' }}>✓ Resolved</span>}
+                            {fb.reply && (
+                              <div style={{ marginTop:6, paddingLeft:10, borderLeft:'2px solid rgba(100,150,220,0.3)' }}>
+                                <div style={{ fontSize:9, letterSpacing:'0.06em', textTransform:'uppercase', color:'rgba(100,150,220,0.8)', marginBottom:2 }}>Example Content</div>
+                                <div style={{ fontSize:12, color:'rgba(200,194,187,0.7)', lineHeight:1.5 }}>{fb.reply}</div>
+                              </div>
+                            )}
+                            {fb.status === 'resolved' && <span style={{ display:'inline-block', marginTop:6, fontSize:9, letterSpacing:'0.06em', textTransform:'uppercase', color:'rgba(100,200,130,0.8)' }}>✓ Resolved</span>}
                           </div>
                         </div>
                       ))}
@@ -4348,13 +4354,13 @@ export default function ClientPortal() {
             </div>
             <div style={{ maxHeight: '60vh', overflowY: 'auto' }}>
               {notifications.map((n: any, i: number) => {
-                const [tone, toneBg] = n.type === 'booking_confirmed' ? ['rgba(100,200,130,0.9)', 'rgba(100,200,130,0.15)']
+                const [tone, toneBg] = n.type === 'booking_confirmed' || n.type === 'feedback_resolved' ? ['rgba(100,200,130,0.9)', 'rgba(100,200,130,0.15)']
                   : n.type === 'date_proposed' ? ['rgba(210,90,90,0.9)', 'rgba(210,90,90,0.15)']
                   : ['rgba(210,175,80,0.9)', 'rgba(210,175,80,0.15)']
                 return (
                   <div key={n.id} style={{ padding: '18px 24px', borderBottom: i < notifications.length - 1 ? '0.5px solid rgba(200,194,187,0.06)' : 'none', display: 'flex', gap: 14, alignItems: 'flex-start' }}>
                     <div style={{ width: 36, height: 36, borderRadius: '50%', background: toneBg, display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
-                      {n.type === 'booking_confirmed' ? <span style={{ fontSize: 16, color: tone }}>✓</span> : <IconCalendar size={16} style={{ color: tone }} />}
+                      {n.type === 'booking_confirmed' || n.type === 'feedback_resolved' ? <span style={{ fontSize: 16, color: tone }}>✓</span> : <IconCalendar size={16} style={{ color: tone }} />}
                     </div>
                     <div style={{ flex: 1 }}>
                       <div style={{ fontSize: 13, fontWeight: 600, color: tone, marginBottom: 5 }}>{n.title}</div>
